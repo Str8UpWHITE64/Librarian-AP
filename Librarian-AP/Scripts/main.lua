@@ -2699,6 +2699,9 @@ function _dev.restore_book_home(book)
     return ok, hx, hy, hz, pile_ok, pile_why
 end
 
+-- The put-down recovery (AP/StackRecover) sends a buried book home through this.
+_G._librarian_restore_book_home = _dev.restore_book_home
+
 
 
 
