@@ -95,17 +95,19 @@ end
 --- How deep a settled book lies in the floor or a wall; nil when it is not buried.
 --- A probe up from just over its bottom starts inside geometry (or meets it before the book's top) when the
 --- surface runs through the book; a probe down from over its top then says how far up the floor reaches.
+--- Both probes meet only what stops a book: on stairs the player's own ramp lies over the steps, and a book resting
+--- on a step under it is not buried.
 local function buried_depth(u, book, ignore)
     local o, e = u.box(book)
     if not o then return nil end
     local bottom, top = o.Z - e.Z, o.Z + e.Z
-    local hit, z, inside, who = u.trace({ X = o.X, Y = o.Y, Z = bottom + 0.5 }, { X = o.X, Y = o.Y, Z = top + PROBE_UP }, ignore, { 0, 1 })
+    local hit, z, inside, who = u.trace({ X = o.X, Y = o.Y, Z = bottom + 0.5 }, { X = o.X, Y = o.Y, Z = top + PROBE_UP }, ignore, nil, true)
     if not hit then return nil end
     if who and tostring(who):find("GrabbingBook", 1, true) then   -- another book, not the world
         return nil, "in another book"
     end
     if not inside and not (type(z) == "number" and z < top - 1) then return nil end   -- a slab over it, not through it
-    local h2, z2, in2, who2 = u.trace({ X = o.X, Y = o.Y, Z = top + PROBE_DOWN }, { X = o.X, Y = o.Y, Z = bottom - 300 }, ignore, { 0, 1 })
+    local h2, z2, in2, who2 = u.trace({ X = o.X, Y = o.Y, Z = top + PROBE_DOWN }, { X = o.X, Y = o.Y, Z = bottom - 300 }, ignore, nil, true)
     if h2 and not in2 and type(z2) == "number" then
         if who2 and tostring(who2):find("GrabbingBook", 1, true) then return nil, "over another book" end
         local depth = z2 - bottom

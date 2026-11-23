@@ -190,17 +190,24 @@ local function shelf_drop_mod()
 end
 
 --- A straight line through world geometry, ignoring `ignore`. types: object types to hit.
+--- physical: hit only what stops a physics object instead (a trace by the PhysicsActor collision profile). Stairs
+--- carry a second, invisible collision mesh that only the player stands on: a smooth ramp over the steps. A trace by
+--- object type meets that ramp; books fall through it and rest on the steps.
 --- Returns hit, impact z, whether the line started inside something, and what it hit (a name).
 --- The call and the reads of what it gave back happen in one pcall.
 --- M.bf_raw keeps what the last call gave back, for the log.
-local function bf_trace(from, to, ignore, types)
+local function bf_trace(from, to, ignore, types, physical)
     local k
     pcall(function() k = StaticFindObject(KSL_PATH) end)
     if not (k and k:IsValid()) then M.bf_raw = "no KismetSystemLibrary"; return nil end
     local hit, got, z, t, loc_z = {}, false, nil, nil, nil
     local black = { R = 0, G = 0, B = 0, A = 0 }
     local ok, e = pcall(function()
-        got = k:LineTraceSingleForObjects(ignore[1], from, to, types or { 0, 1 }, false, ignore, 0, hit, true, black, black, 0)
+        if physical then
+            got = k:LineTraceSingleByProfile(ignore[1], from, to, FName("PhysicsActor"), false, ignore, 0, hit, true, black, black, 0)
+        else
+            got = k:LineTraceSingleForObjects(ignore[1], from, to, types or { 0, 1 }, false, ignore, 0, hit, true, black, black, 0)
+        end
         pcall(function() z = hit.ImpactPoint.Z end)
         pcall(function() loc_z = hit.Location.Z end)
         pcall(function() t = hit.Time end)
