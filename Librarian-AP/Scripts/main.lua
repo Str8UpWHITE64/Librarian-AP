@@ -2684,8 +2684,19 @@ function _dev.restore_book_home(book)
     return ok, hx, hy, hz, pile_ok, pile_why
 end
 
--- The put-down recovery (AP/StackRecover) sends a buried book home through this.
+-- Sends a book to its own home; used by the put-down recovery (AP/StackRecover) and the Recall Stone.
 _G._librarian_restore_book_home = _dev.restore_book_home
+
+-- The Recall Stone sends loose books home before the last 20 (AP/RecallStone); once a frame.
+gt_loop("recall_stone", 1, function()
+    if not diag_on("RECALL_STONE") then return true end
+    local ok, RS = pcall(require, "AP/RecallStone")
+    if ok and type(RS) == "table" then
+        local okt, e = pcall(RS.tick)
+        if not okt then print("[recall-stone] tick error: " .. tostring(e)) end
+    end
+    return false
+end)
 
 
 

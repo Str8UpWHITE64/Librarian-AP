@@ -383,21 +383,44 @@ function M.floor_spot(IA, book, e, p)
              pitch = pitch, yaw = yaw, roll = roll, lift = thick / 2 + 0.5, scale = scale, dims = dims }
 end
 
+--- The floor traces of a landing search, one per spot out from the case, up to n of them (all when n is nil), on the state st
+--- ({ i = 0, hits = {} }). The search is over when a trace finds nothing readable or the spots run out. Returns true when over.
+function M.trace_spots(book, spot, st, n)
+    if st.done then return true end
+    n = n or math.huge
+    while n > 0 do
+        local i = st.i + 1
+        local c = spot.spots[i]
+        if not c then st.done = true; return true end
+        st.hits[i] = ground_z(book, c.x, c.y, spot.from_z, spot.floor_z - 50)
+        st.i = i
+        if not st.hits[i] then st.done = true; return true end
+        st.first_hit = st.first_hit or (st.hits[i] - spot.floor_z)
+        st.last_first_z = st.last_first_z or st.hits[i]
+        n = n - 1
+    end
+    if st.i >= #spot.spots then st.done = true end
+    return st.done
+end
+
 --- Put a book on its floor spot: actor and pile instance together, physics off, as the proven
 --- home restore does. Returns true on a move.
-function M.move(IA, book, spot, why)
+--- pre: the state of trace_spots when its traces were made by the caller, in pieces.
+function M.move(IA, book, spot, why, pre)
     -- A landing proves itself: the trace down must hit the floor, or a book lying on it. Anything
     -- else, the bottom of a case, a table, a shelf this mod does not know, is not a landing.
     -- The floor is the lowest surface along the steps, not the case's bottom: some cases stand
     -- slightly into a raised floor (measured 16 units in part of floor 2), and the first step
     -- clear of the case with that surface under it is the landing.
     local hits, pick, gz, ground, first_hit = {}, nil, nil, nil, nil
-    M.last_first_z = nil      -- the first surface the steps found, for off_case's upper-floor try
-    for i, c in ipairs(spot.spots) do
-        hits[i] = ground_z(book, c.x, c.y, spot.from_z, spot.floor_z - 50)
-        if not hits[i] then break end
-        first_hit = first_hit or (hits[i] - spot.floor_z)
-        M.last_first_z = M.last_first_z or hits[i]
+    if pre then
+        hits, first_hit = pre.hits, pre.first_hit
+        M.last_first_z = pre.last_first_z
+    else
+        local st = { i = 0, hits = hits }
+        M.trace_spots(book, spot, st, nil)
+        first_hit = st.first_hit
+        M.last_first_z = st.last_first_z      -- the first surface the steps found, for off_case's upper-floor try
     end
     if not hits[1] then
         -- Unreadable trace: the case floor, a fair step further out than the first spot. Never for
@@ -646,14 +669,48 @@ end
 --- For the paths that send a book home (Assemble's bag eviction, the planned trap): a book whose
 --- spawn point is inside a case goes to the floor in front of it instead. nil when home is fine.
 function M.redirect_home(IA, book)
+    local job = M.redirect_begin(IA, book)
+    if not job then return nil end
+    return M.move(IA, book, job.spot, "sent home")
+end
+
+--- The first part of redirect_home: where the book's spawn point is and which case it rests in. nil when home is fine, else
+--- a job; redirect_spots, redirect_trace and redirect_finish carry it on, which a caller sending many books can spread over
+--- frames.
+function M.redirect_find(IA, book)
     local home
     pcall(function() home = v3(book.SpawnTransform.Translation) end)
     if not home or (home.X == 0 and home.Y == 0 and home.Z == 0) then return nil end
     local e = case_resting(IA, home)
     if not e or home.Z <= e.floor_z + OFF_FLOOR then return nil end
-    local spot = M.floor_spot(IA, book, e, home)
-    if not spot then return nil end
-    return M.move(IA, book, spot, "sent home")
+    return { book = book, home = home, e = e }
+end
+
+--- The floor spots in front of the case, for a job from redirect_find. False when there is none.
+function M.redirect_spots(IA, job)
+    local spot = M.floor_spot(IA, job.book, job.e, job.home)
+    if not spot then return false end
+    job.spot, job.st = spot, { i = 0, hits = {} }
+    return true
+end
+
+--- Both parts at once: a job ready for redirect_trace, or nil.
+function M.redirect_begin(IA, book)
+    local job = M.redirect_find(IA, book)
+    if not job then return nil end
+    if not M.redirect_spots(IA, job) then return nil end
+    return job
+end
+
+--- Up to n of the floor traces of a job; true when all are done.
+function M.redirect_trace(job, n)
+    return M.trace_spots(job.book, job.spot, job.st, n)
+end
+
+--- The landing and the move, once every trace is done: what redirect_home returns.
+function M.redirect_finish(IA, job)
+    if not job.st.done then M.trace_spots(job.book, job.spot, job.st, nil) end
+    return M.move(IA, job.book, job.spot, "sent home", job.st)
 end
 
 --- For Shelf Spill: a book that has just left a slot of `case` goes to the floor in front of that

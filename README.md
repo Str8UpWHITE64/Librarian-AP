@@ -39,6 +39,8 @@ Where the files land:
 
 Handy keys: **F8** shows what is left, **F9** reconnects with your saved details.
 
+Before the last 20 books, the Recall Stone can be used any time: it sends every loose, unlocked book back to its own spot instead of bringing books to you. With 20 or fewer books left to shelve it works as in the base game.
+
 ## Logs
 
 The mod writes one log per launch to `Librarian/Binaries/Win64/Mods/Librarian-AP/logs/`. With a bug report, send the newest log file and your YAML.

@@ -79,6 +79,10 @@ return {
     -- save you are willing to lose. Ships OFF; F6 does nothing while it is off.
     MAGIC_TEST_RECALL_STONE = false,
 
+    -- Before the last 20 books the Recall Stone is switched on and sends loose books home (AP/RecallStone).
+    -- Off = the base game's stone.
+    RECALL_STONE = true,
+
     -- Insight: re-hide a warded book's ACTOR while the skill is up. Measured cause of the reveal --
     -- the skill sets bHidden=false on the actor; the pile copy stays hidden throughout. Off = locked
     -- books are visible (but still un-grabbable,
