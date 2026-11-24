@@ -108,8 +108,14 @@ local function buried_depth(u, book, ignore)
     end
     if not inside and not (type(z) == "number" and z < top - 1) then return nil end   -- a slab over it, not through it
     local h2, z2, in2, who2 = u.trace({ X = o.X, Y = o.Y, Z = top + PROBE_DOWN }, { X = o.X, Y = o.Y, Z = bottom - 300 }, ignore, nil, true)
+    if h2 and who2 and tostring(who2):find("GrabbingBook", 1, true) then
+        -- a book that is not part of this put-down lies over it, so the floor cannot be read from above. It is
+        -- buried all the same when a probe up from DEPTH_MIN over its bottom still starts inside the world.
+        local h3, _, in3, who3 = u.trace({ X = o.X, Y = o.Y, Z = bottom + DEPTH_MIN + 0.5 }, { X = o.X, Y = o.Y, Z = top + PROBE_UP }, ignore, nil, true)
+        if h3 and in3 and not (who3 and tostring(who3):find("GrabbingBook", 1, true)) then return 999 end
+        return nil, "over another book"
+    end
     if h2 and not in2 and type(z2) == "number" then
-        if who2 and tostring(who2):find("GrabbingBook", 1, true) then return nil, "over another book" end
         local depth = z2 - bottom
         if depth > DEPTH_MIN then return depth end
         return nil
