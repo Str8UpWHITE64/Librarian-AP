@@ -1951,26 +1951,11 @@ local function start_gameplay_loops()
 
         local enough_books = n >= APPLY_MIN_BOOKS
 
+        -- Sampled among books in play only (see ItemApply._sample_live_identities).
         local distinct = 0
-        if enough_books then
-            local sample = {}
-            for i = 1, math.min(APPLY_SAMPLE_SIZE, n) do
-                local b = books[i]
-                if b and b:IsValid() then
-                    -- Split the ItemInfo access: a chained b.ItemInfo.AssetIdx hands a stale
-                    -- sub-UObject to UE4SS and crashes before pcall can catch it.
-                    local item_info
-                    pcall(function() item_info = b.ItemInfo end)
-                    if item_info and item_info:IsValid() then
-                        local idx
-                        pcall(function() idx = item_info.AssetIdx end)
-                        if idx and idx > 0 and not sample[idx] then
-                            sample[idx] = true
-                            distinct = distinct + 1
-                        end
-                    end
-                end
-            end
+        local IA0 = package.loaded["AP/ItemApply"]
+        if enough_books and IA0 and IA0._sample_live_identities then
+            distinct = IA0._sample_live_identities(books, n, APPLY_SAMPLE_SIZE)
         end
 
         local enough_ticks    = apply_attempts >= APPLY_MIN_TICKS
@@ -2987,6 +2972,95 @@ gt_loop("ready_gate", 0, function()
     return false
 end)
 
+-- Keep the library out of sight until its locked books are hidden.
+--
+-- Entering a world shows the library before the locked books can be hidden: a Continue or a New
+-- Game over a save lifts the game's loading screen about half a second after the game builds its
+-- book piles, while the first ward flush needs a few more seconds to lock every book; a New Game
+-- with the opening shows the whole book heap from Start. The pause hold keeps the player still
+-- but does not hide the world behind it. So from the moment the world becomes gameplay until the
+-- pile lever is ready, the 3D view is faded to black with the camera's own fade (the loading
+-- screen, the pause menu and the HUD are drawn over it), set again every tick so that no fade of
+-- the game's own can lift it early; then it fades back in over half a second. Once
+-- per world. Capped, so a lever that never becomes ready cannot leave anyone on a black screen.
+-- Only in the hidden book look: in the stacks look locked books are meant to be seen.
+gt_loop("world_cover", 0, function()
+    local IA = package.loaded["AP/ItemApply"]
+    local SI = package.loaded["AP/SaveIdentity"]
+    if not (IA and SI) then return false end
+    local cv = IA._cover
+    if not cv then
+        cv = { epoch = nil, done = false, since = nil, CAP_MS = 20000, FADE_S = 0.5,
+               BLACK = { R = 0.0, G = 0.0, B = 0.0, A = 1.0 } }
+        IA._cover = cv
+    end
+    local ep = IA._world_epoch or 0
+    if cv.epoch ~= ep then cv.epoch, cv.done, cv.since, cv.no_pcm_said = ep, false, nil, false end
+
+    -- The player's camera manager: through the character's controller, or, while the game's opening
+    -- has not handed the character to the player yet, through the first local player controller.
+    local pcm
+    pcall(function()
+        local pawn = _G._librarian_tick_pawn
+        if not (pawn and pawn:IsValid()) then pawn = FindFirstOf("BP_LibrarianCharacter_C") end
+        local m
+        pcall(function() m = pawn.Controller.PlayerCameraManager end)
+        if not (m and m:IsValid()) then
+            local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+            m = gs:GetPlayerCameraManager(pawn, 0)
+        end
+        if m and m:IsValid() then pcm = m end
+    end)
+
+    -- Covered from the moment the world becomes gameplay, without waiting for the save's identity
+    -- check (that passes only once the books are populated, seconds into the world); a world found
+    -- to belong to another run is never warded, so it is not covered either.
+    local want = not SI.disabled and IA._gameplay_active == true and IA._slot_data ~= nil
+        and IA.lever_on ~= nil and IA.lever_on() and SI.verdict ~= SI.REJECTED
+    if IA._cover_up and (cv.done or not want) then
+        -- left a world or the run stopped warding while covered: give the view back at once
+        if pcm then pcall(function() pcm:StopCameraFade() end) end
+        IA._cover_up = false
+        log("[world-cover] lifted: the world is no longer warded")
+        return false
+    end
+    if cv.done or not want then return false end
+
+    local ready = IA.lever_ready == nil or IA.lever_ready()
+    local waited = cv.since and (_gt_clock_ms - cv.since) or 0
+    if ready or waited >= cv.CAP_MS then
+        cv.done = true
+        if IA._cover_up then
+            if pcm then
+                pcall(function() pcm:StartCameraFade(1.0, 0.0, cv.FADE_S, cv.BLACK, false, false) end)
+            end
+            IA._cover_up = false
+            if ready then
+                log(("[world-cover] library shown after %.1fs (locked books hidden)"):format(waited / 1000))
+            else
+                log(("[world-cover] TIMEOUT after %.1fs: locked books not confirmed hidden; showing the library anyway")
+                    :format(waited / 1000))
+            end
+        end
+        return false
+    end
+    if not pcm then
+        if not cv.no_pcm_said then
+            cv.no_pcm_said = true
+            log("[world-cover] waiting: no camera to cover yet")
+        end
+        return false
+    end
+    if pcall(function() pcm:SetManualCameraFade(1.0, cv.BLACK, false) end) then
+        cv.since = cv.since or _gt_clock_ms        -- the cap counts from this world's first black frame
+        if not IA._cover_up then
+            IA._cover_up = true
+            log("[world-cover] library covered until its locked books are hidden")
+        end
+    end
+    return false
+end)
+
 -- Claim a save slot for a fresh run. Module scope, not inside the gameplay
 -- loops, because it has to survive the New Game world transition. Waits for the
 -- first ward pass to drain so the claimed save contains a fully applied world,
@@ -3932,7 +4006,7 @@ _G._librarian_gt_master_tick = function(dt_ms)
             if IA.lever_tick then pcall(IA.lever_tick) end    -- pile lever: rolling check, re-lock after a rebuild
         end
         if IA._flush_reflush_pending
-                or (IA._books_retry_at and (os.time() >= IA._books_retry_at or IA._hold_active)) then   -- L1 finalizer re-fire / book-population retry (every frame while the player is held)
+                or (IA._books_retry_at and (os.time() >= IA._books_retry_at or IA._hold_active or IA._cover_up)) then   -- L1 finalizer re-fire / book-population retry (every frame while the player is held or the view is black)
             IA._flush_reflush_pending = false
             IA._books_retry_at = nil
             pcall(function() IA.flush_apply() end)

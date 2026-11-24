@@ -1203,6 +1203,46 @@ local function _book_valid_asset_idx(book)
 end
 M._book_valid_asset_idx = _book_valid_asset_idx  -- expose for diagnostics
 
+--- Distinct non-zero AssetIdx values among up to `want` books in play, read from entries spread
+--- across the whole list. Books at the world origin are skipped: they are the inert copies of the
+--- book set, which never get an identity, and on some ways into a world they fill the front of the
+--- list, so a sample taken from its start reads "not populated" while every book in play is.
+--- Stops early once `enough` distinct values are seen. Returns the count and the books read.
+function M._sample_live_identities(books, n, want, enough)
+    local seen, distinct, read = {}, 0, 0
+    if not books or n <= 0 then return 0, 0 end
+    local visits = math.min(n, want * 4)
+    local step = math.max(1, math.floor(n / visits))
+    for i = 1, n, step do
+        local b = books[i]
+        local live = false
+        pcall(function()
+            if b and b:IsValid() then
+                local v = b:K2_GetActorLocation()
+                live = not (math.abs(v.X) < 1 and math.abs(v.Y) < 1 and math.abs(v.Z) < 1)
+            end
+        end)
+        if live then
+            read = read + 1
+            -- Split the ItemInfo access: a chained b.ItemInfo.AssetIdx hands a stale sub-UObject to
+            -- UE4SS and crashes before pcall can catch it.
+            local item_info
+            pcall(function() item_info = b.ItemInfo end)
+            if item_info and item_info:IsValid() then
+                local idx
+                pcall(function() idx = item_info.AssetIdx end)
+                if idx and idx > 0 and not seen[idx] then
+                    seen[idx] = true
+                    distinct = distinct + 1
+                    if enough and distinct >= enough then break end
+                end
+            end
+            if read >= want then break end
+        end
+    end
+    return distinct, read
+end
+
 --- A book's Chapter (0-based volume), or nil. Call through pcall: the ItemInfo read can throw on
 --- a book mid-spawn or mid-pickup. A named function, so the per-frame hooks pass it to pcall
 --- without building a closure each time.
@@ -1658,7 +1698,7 @@ function M.lever_tick()
         if M._lever_n == 0 then M._lever_lap = nil; return end
     end
     local per = M._lever_lap_fast and M.LEVER_FAST_PER_TICK or M.LEVER_SLOW_PER_TICK
-    if M._lever_lap_fast and M._hold_active then per = M.BOOK_APPLY_CHUNK_HOLD end   -- behind the pause hold
+    if M._lever_lap_fast and (M._hold_active or M._cover_up) then per = M.BOOK_APPLY_CHUNK_HOLD end   -- behind the pause hold or the black-out
     local hi = math.min(M._lever_i + per - 1, M._lever_n)
     local r = M._lever_lap_r
     for i = M._lever_i, hi do
@@ -2161,8 +2201,9 @@ end
 -- Chunked-flush tuning: books per tick, and the yield between chunks so the LoopAsync poll
 -- thread can pump c:poll(). 50ms < the 100-150ms AP heartbeat, keeping the socket alive.
 local BOOK_APPLY_CHUNK_SIZE     = M._poll_on_game_thread and 30 or 300  -- single-thread: tiny chunks/frame (spread the flush over ~100 frames, <1s even at 120fps)
--- While main.lua holds the player in the pause menu (M._hold_active) a frame hitch cannot be felt,
--- so the flush takes bigger chunks and the hold ends sooner.
+-- While main.lua holds the player in the pause menu (M._hold_active) or keeps the view black while
+-- a world comes up (M._cover_up), a frame hitch cannot be felt, so the flush takes bigger chunks
+-- and the wait ends sooner.
 M.BOOK_APPLY_CHUNK_HOLD = 400
 local BOOK_APPLY_CHUNK_DELAY_MS = 50
 
@@ -2211,33 +2252,15 @@ function M._apply_books_to_world()
 
     -- Are book actors INITIALIZED yet? On first M01 load ItemInfo.AssetIdx is default 0
     -- until the game's population logic runs, and warding un-init actors crashes. Require
-    -- >=2 distinct non-zero AssetIdx in the first 20 books before treating it as safe.
+    -- >=2 distinct non-zero AssetIdx among 20 books in play before treating it as safe.
     do
-        local sample = {}
-        local distinct = 0
-        for i = 1, math.min(20, n) do
-            local b = books[i]
-            if b and b:IsValid() then
-                -- Split ItemInfo access — UE4SS reflection AV (see detect_completed_rows).
-                local item_info
-                pcall(function() item_info = b.ItemInfo end)
-                if item_info and item_info:IsValid() then
-                    local idx
-                    pcall(function() idx = item_info.AssetIdx end)
-                    if idx and idx > 0 and not sample[idx] then
-                        sample[idx] = true
-                        distinct = distinct + 1
-                        if distinct >= 2 then break end
-                    end
-                end
-            end
-        end
+        local distinct, read = M._sample_live_identities(books, n, 20, 2)
         if distinct < 2 then
-            local isig = ("%d/%d"):format(distinct, math.min(20, n))
+            local isig = ("%d/%d"):format(distinct, read)
             if isig ~= M._ii_sig then                         -- once per distinct reading
                 M._ii_sig = isig
                 log(("(books spawned but ItemInfo not populated: %d distinct AssetIdx in sample of %d; deferring)"):format(
-                    distinct, math.min(20, n)))
+                    distinct, read))
             end
             -- Nothing else re-fires the pass until the next item, so poll for population.
             if M._poll_on_game_thread then
@@ -2449,7 +2472,8 @@ function M._apply_books_to_world()
     --- throwing chunk releases the flush lock instead of wedging every future flush.
     local _book_run_chunk
     local function _book_process_one_chunk()
-        local per = (M._hold_active and M._poll_on_game_thread) and M.BOOK_APPLY_CHUNK_HOLD or BOOK_APPLY_CHUNK_SIZE
+        local per = ((M._hold_active or M._cover_up) and M._poll_on_game_thread) and M.BOOK_APPLY_CHUNK_HOLD
+            or BOOK_APPLY_CHUNK_SIZE
         local chunk_end = math.min(cursor + per - 1, n)
         -- The flush spans ~100 frames and logs nothing until the finalizer, so a crash inside it
         -- would otherwise leave no cursor. Every 10th chunk only: trace.mark flushes to disk, and
