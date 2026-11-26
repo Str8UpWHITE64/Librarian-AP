@@ -92,6 +92,15 @@ local function read_list(IA, items, n)
     return list
 end
 
+local STANDING_H = 25            -- a box taller than this is a book standing on edge (flat ones are about 11)
+local CASE_TOUCH = 3             -- a bookcase shelf this close over a standing book's top is through it
+
+--- Whether a traced actor's name is a bookcase or a cabinet (child-actor cases included).
+local function is_case_name(who)
+    local n = tostring(who or "")
+    return n:find("BookCase", 1, true) ~= nil or n:find("Cabinet", 1, true) ~= nil
+end
+
 --- How deep a settled book lies in the floor or a wall; nil when it is not buried.
 --- A probe up from just over its bottom starts inside geometry (or meets it before the book's top) when the
 --- surface runs through the book; a probe down from over its top then says how far up the floor reaches.
@@ -106,7 +115,11 @@ local function buried_depth(u, book, ignore)
     if who and tostring(who):find("GrabbingBook", 1, true) then   -- another book, not the world
         return nil, "in another book"
     end
-    if not inside and not (type(z) == "number" and z < top - 1) then return nil end   -- a slab over it, not through it
+    -- a slab over it, not through it. A book standing on edge under a bookcase's shelf (or a cabinet's) is wedged
+    -- there when the shelf's underside is within a few units over its top: the surface runs through it
+    local standing = e.Z * 2 > STANDING_H and is_case_name(who)
+    local reach = standing and (top + CASE_TOUCH) or (top - 1)
+    if not inside and not (type(z) == "number" and z < reach) then return nil end
     local h2, z2, in2, who2 = u.trace({ X = o.X, Y = o.Y, Z = top + PROBE_DOWN }, { X = o.X, Y = o.Y, Z = bottom - 300 }, ignore, nil, true)
     if h2 and who2 and tostring(who2):find("GrabbingBook", 1, true) then
         -- a book that is not part of this put-down lies over it, so the floor cannot be read from above. It is
