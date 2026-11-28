@@ -2684,7 +2684,7 @@ function _dev.restore_book_home(book)
     return ok, hx, hy, hz, pile_ok, pile_why
 end
 
--- Sends a book to its own home; used by the put-down recovery (AP/StackRecover) and the Recall Stone.
+-- Sends a book to its own home; used by the Recall Stone.
 _G._librarian_restore_book_home = _dev.restore_book_home
 
 -- The Recall Stone sends loose books home before the last 20 (AP/RecallStone); once a frame.

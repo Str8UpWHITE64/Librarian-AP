@@ -1632,17 +1632,8 @@ function M.run(IA, kind, arg, index)
     end)
 end
 
---- What AP/StackRecover needs: the same floor reading and landing as Butterfingers.
+--- What AP/RecallStone needs: the same floor reading and landing as Butterfingers.
 M.util = { trace = bf_trace, box = bf_box, collision = collision_on, key = key_of, still = bf_still, pawn = pawn }
-
-local SR_MOD = nil
-local function stack_recover()
-    if SR_MOD == nil then
-        local ok, mod = pcall(require, "AP/StackRecover")
-        SR_MOD = (ok and type(mod) == "table") and mod or false
-    end
-    return SR_MOD or nil
-end
 
 --- Called four times a second from main.lua. Runs the Veil's work and retries waiting traps.
 --- A trap waiting only for the first ward flush stays until it has run (that flush comes with the
@@ -1692,8 +1683,6 @@ function M.tick(IA)
             end
         end)
     end
-    local sr = stack_recover()
-    if sr then run_gt(IA, function() pcall(sr.tick, IA) end) end
     if #M.shelf_jobs > 0 then
         run_gt(IA, function()
             local ok, e = pcall(shelf_tick, IA)
