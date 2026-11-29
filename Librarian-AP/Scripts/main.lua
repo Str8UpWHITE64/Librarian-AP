@@ -2902,9 +2902,11 @@ gt_loop("ready_gate", 0, function()
     if not (IA and SI) then return false end
     if SI.disabled then return false end  -- vanilla: holds nobody, but a later connect re-arms this
     if not IA._gameplay_active then
-        if _pause_gate.shown or _pause_gate.done then
-            _pause_gate = { shown = false, done = false, waited = 0, apply = _pause_gate.apply }
-        end
+        -- Left the world: the next one starts from a clean state. The state fields are cleared in
+        -- place, so the functions kept on the same table (placed, apply) stay with it.
+        local g = _pause_gate
+        g.shown, g.done, g.waited = false, false, 0
+        g.since, g.reassert, g.new_game, g.opening_said = nil, nil, nil, nil
         IA._hold_active = false
         return false
     end
