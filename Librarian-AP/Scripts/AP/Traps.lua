@@ -176,7 +176,10 @@ local KSL_PATH   = "/Script/Engine.Default__KismetSystemLibrary"
 local BF_DIRS    = { 0, 45, -45, 90, -90, 135, -135, 180 }   -- degrees off the player's facing, tried in order
 local BF_DISTS   = { 70, 55 }   -- how far from the player's middle a pile may stand
 local BF_KNEE    = 20     -- the way to the spot is tested this far over the floor, above books lying there
-local BF_FLOOR   = 15     -- a landing must be within this of the player's own floor
+local BF_FLOOR   = 15     -- the most the walked surface may step up or down on the way to a landing, and across it
+local BF_UNDER   = 35     -- what a book rests on may lie this far under the walked surface (a stair's steps under its ramp)
+local BF_RETRY_S = 5      -- seconds before a search that found no floor is run again from the same place
+local BF_RETRY_R = 40     -- ...the same place: within this of where it failed
 local BF_PILE_MAX = 60    -- a pile this tall over its floor takes no more books; the next goes beside it
 local BF_STAGGER = 2      -- ticks (a quarter second each) between two books of one trap
 local BF_PIN_TICKS = 32   -- ticks a dropped book is held where it was laid (8 s)
@@ -186,6 +189,7 @@ local BF_TIMELINES = { "CloseUp", "GoToPath", "BezierCurveMove", "ToCenterPoint"
 
 M.bf_jobs = {}      -- Butterfingers traps taken, dropping their books a tick at a time
 M.bf_pins = {}      -- book full name -> { book, loc, rot, left, moved, maxd, epoch }
+M.bf_stats = { searches = 0, none = 0, skipped = 0 }   -- floor searches run, ones that found nothing, ones not repeated
 
 local function shelf_drop_mod()
     local SD = package.loaded["AP/ShelfDrop"]
@@ -342,14 +346,20 @@ local function bf_pile_top(near, x, y, hx, hy, fz)
     return nil
 end
 
---- Spots of open floor around the player, in the order to try: ahead first, then to the sides,
---- then behind; each one with the way there clear at knee height and the player's own floor under
---- the whole book (not a railing, a case or a drop). The player's feet last.
---- Each spot: { x, y, fz, yaw, dir, d }.
-local function bf_spots(p, ignore, fl, dists)
+--- A search for open floor around the player: ahead first, then to the sides, then behind. A spot is good when
+--- the player could walk to it (the surface underfoot runs on to it with no step the player could not take, so not
+--- a railing, a case or a drop), the way there is clear at knee height, and the whole book has something to rest on.
+--- On a stair the player walks an invisible ramp while books rest on the steps under it: the way is tested along
+--- the walked surface, so the ramp is not taken for a wall, and the book is laid on what stops a book: on one step,
+--- along it, where one has room (measured in game: steps 22.5 high, the ramp up to 27.5 over them).
+--- Returns { next = function giving one more spot or nil, feet = function giving the player's own place }, or nil
+--- when the player's place is unreadable. Each spot: { x, y, fz (what the book rests on), yaw, dir, d, level
+--- (the whole book rests at one height) }.
+--- Spots are worked out one at a time, as they are asked for.
+local function bf_search(p, ignore, fl)
     local px, py, pz
     pcall(function() local l = p:K2_GetActorLocation(); px, py, pz = l.X, l.Y, l.Z end)
-    if not px then return {} end
+    if not px then return nil end
     local fz
     local got, z, inside = bf_floor_trace({ X = px, Y = py, Z = pz }, { X = px, Y = py, Z = pz - 300 }, ignore)
     if got and not inside and type(z) == "number" then fz = z end
@@ -372,43 +382,122 @@ local function bf_spots(p, ignore, fl, dists)
     if grounded and fz < pz - hh - 12 then fz = pz - hh - 2 end
     local yaw0 = 0
     pcall(function() yaw0 = p:K2_GetActorRotation().Yaw or 0 end)
-    local out, why = {}, {}
-    local function floor_at(x, y)
-        local g, hz, inn = bf_floor_trace({ X = x, Y = y, Z = fz + 40 }, { X = x, Y = y, Z = fz - 60 }, ignore)
-        if g and not inn and type(hz) == "number" and math.abs(hz - fz) <= BF_FLOOR then return hz end
+    -- the surface the player walks on at (x, y), when it is within a step of `ref`
+    local function walk_at(x, y, ref)
+        local g, hz, inn = bf_floor_trace({ X = x, Y = y, Z = ref + 40 }, { X = x, Y = y, Z = ref - 60 }, ignore)
+        if g and not inn and type(hz) == "number" and math.abs(hz - ref) <= BF_FLOOR then return hz end
         return nil
     end
-    for _, a in ipairs(BF_DIRS) do
+    -- what stops a book under (x, y), read from over the walked surface `ref` down to BF_UNDER under it: its height,
+    -- or nil with "unreadable" (the profile trace gave nothing back), "blocked" (the line starts inside something,
+    -- or meets a book or something standing over the walked surface) or "none"
+    local function rest_at(x, y, ref)
+        local g, hz, inn, who = bf_trace({ X = x, Y = y, Z = ref + 40 }, { X = x, Y = y, Z = ref - BF_UNDER - 10 }, ignore, nil, true)
+        if g == nil then return nil, "unreadable" end
+        if not g or type(hz) ~= "number" then return nil, "none" end
+        if inn or hz > ref + BF_FLOOR or (who and who:find("GrabbingBook", 1, true)) then return nil, "blocked" end
+        if hz < ref - BF_UNDER then return nil, "none" end
+        return hz
+    end
+    -- what a book laid at (x, y) rests on, its long side along (lx, ly): the highest surface that stops a book
+    -- under its middle, edges and corners, so it lies on the upper of two steps and in neither; and whether all of
+    -- them are level. nil when the middle has nothing under it or anything stands in the footprint. With the profile
+    -- trace unreadable, the walked surface `wz`.
+    local function rest_under(x, y, lx, ly, hl, hw, wz)
+        local base, low
+        for i, q in ipairs({ { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+            local hz, bad = rest_at(x + lx * hl * q[1] - ly * hw * q[2], y + ly * hl * q[1] + lx * hw * q[2], wz)
+            if bad == "unreadable" then return wz, true end
+            if bad == "blocked" or (not hz and i == 1) then return nil end
+            hz = hz or (wz - BF_UNDER)
+            if not base or hz > base then base = hz end
+            if not low or hz < low then low = hz end
+        end
+        return base, base - low < 3
+    end
+    local why = {}
+    local function try(a, d)
         local r = math.rad(yaw0 + a)
         local fx, fy = math.cos(r), math.sin(r)
         local tx, ty = -fy, fx            -- across the way out
-        for _, d in ipairs(dists or BF_DISTS) do
-            local x, y = px + fx * d, py + fy * d
-            local reach = d + fl.wid / 2 + 8
-            local g, _, gin, gwho = bf_trace({ X = px, Y = py, Z = fz + BF_KNEE }, { X = px + fx * reach, Y = py + fy * reach, Z = fz + BF_KNEE }, ignore)
-            if g ~= false then
-                why[#why + 1] = ("%d/%d way %s"):format(a, d, g == nil and "unreadable" or ((gin and "from inside " or "") .. tostring(gwho)))
-            end
-            if g == false then
-                local hz = floor_at(x, y)
-                local h = fl.len / 2
-                if hz and floor_at(x + tx * h, y + ty * h) and floor_at(x - tx * h, y - ty * h)
-                       and floor_at(x + fx * (fl.wid / 2 + 4), y + fy * (fl.wid / 2 + 4)) then
-                    -- the long side lies across the way out, so the near edge stays clear of the player
-                    local yaw = yaw0 + a + (fl.long_x and 90 or 0)
-                    out[#out + 1] = { x = x, y = y, fz = hz, yaw = yaw, dir = a, d = d }
-                    break
+        -- the walked surface from the feet out to the spot, a quarter of the way at a time
+        local wz = fz
+        for i = 1, 4 do
+            wz = walk_at(px + fx * d * i / 4, py + fy * d * i / 4, wz)
+            if not wz then return nil, "floor missing" end
+        end
+        local x, y = px + fx * d, py + fy * d
+        local hl, hw = fl.len / 2, fl.wid / 2
+        local wf = walk_at(x + fx * (hw + 4), y + fy * (hw + 4), wz)
+        local wl = wf and walk_at(x + tx * hl, y + ty * hl, wz)
+        if not (wl and walk_at(x - tx * hl, y - ty * hl, wz)) then return nil, "floor edge" end
+        -- the way out at knee height, level with the walked surface (up or down a stair's ramp, not into it)
+        local reach = d + hw + 8
+        local g, _, gin, gwho = bf_trace({ X = px, Y = py, Z = fz + BF_KNEE }, { X = px + fx * reach, Y = py + fy * reach, Z = wf + BF_KNEE }, ignore)
+        if g ~= false then
+            return nil, "way " .. (g == nil and "unreadable" or ((gin and "from inside " or "") .. tostring(gwho)))
+        end
+        -- the long side lies across the way out, so the near edge stays clear of the player
+        local lx, ly = tx, ty
+        -- On a slope the walked surface is a stair's ramp: the book goes on one step, its long side along the step.
+        -- The step under the spot is found by reading what holds a book up and down the slope.
+        local sa, st = (wf - wz) / (hw + 4), (wl - wz) / hl
+        local slope = math.sqrt(sa * sa + st * st)
+        if slope > 0.15 then
+            local ux, uy = (fx * sa + tx * st) / slope, (fy * sa + ty * st) / slope    -- uphill
+            local z0 = rest_at(x, y, wz)
+            if z0 then
+                local lo, hi = 0, 0
+                for k = 1, 6 do
+                    local hz = rest_at(x + ux * k * 8, y + uy * k * 8, wz + slope * k * 8)
+                    if not (hz and math.abs(hz - z0) < 2) then break end
+                    hi = k
                 end
-                why[#why + 1] = ("%d/%d floor %s"):format(a, d, hz and "edge" or "missing")
+                for k = 1, 6 do
+                    local hz = rest_at(x - ux * k * 8, y - uy * k * 8, wz - slope * k * 8)
+                    if not (hz and math.abs(hz - z0) < 2) then break end
+                    lo = -k
+                end
+                local off = (lo + hi) * 4
+                local nx, ny = x + ux * off, y + uy * off
+                local nw = walk_at(nx, ny, wz)
+                if nw and math.sqrt((nx - px) ^ 2 + (ny - py) ^ 2) >= 50 then
+                    x, y, wz = nx, ny, nw
+                    lx, ly = -uy, ux
+                end
             end
         end
+        local base, level = rest_under(x, y, lx, ly, hl, hw, wz)
+        if not base then return nil, "nothing to rest on" end
+        local yaw = math.deg(math.atan(ly, lx)) - (fl.long_x and 0 or 90)
+        return { x = x, y = y, fz = base, yaw = yaw, dir = a, d = d, level = level }
     end
-    out[#out + 1] = { x = px, y = py, fz = fz, yaw = yaw0, dir = 0, d = 0 }
-    if #out == 1 and (M.bf_why_logged or 0) < 3 then
-        M.bf_why_logged = (M.bf_why_logged or 0) + 1
-        log(("Butterfingers: no open floor beside the player (floor %.0f): %s"):format(fz, table.concat(why, "; ")))
+    local di, found = 0, 0
+    local S = { x = px, y = py, z = pz }
+    function S.next()
+        while di < #BF_DIRS do
+            di = di + 1
+            local a = BF_DIRS[di]
+            for _, d in ipairs(BF_DISTS) do
+                local spot, reason = try(a, d)
+                if spot then found = found + 1; return spot end
+                why[#why + 1] = ("%d/%d %s"):format(a, d, reason)
+            end
+        end
+        if found == 0 and not S.none then
+            S.none = true
+            M.bf_stats.none = M.bf_stats.none + 1
+            if (M.bf_why_logged or 0) < 3 then
+                M.bf_why_logged = (M.bf_why_logged or 0) + 1
+                log(("Butterfingers: no open floor beside the player (floor %.0f): %s"):format(fz, table.concat(why, "; ")))
+            end
+        end
+        return nil
     end
-    return out
+    function S.feet()
+        return { x = px, y = py, fz = rest_at(px, py, fz) or fz, yaw = yaw0, dir = 0, d = 0 }
+    end
+    return S
 end
 
 --- The book's footprint half sizes once laid at `yaw`.
@@ -457,16 +546,49 @@ local function bf_lay(IA, p, book, job, key, px, py, SD)
     local way_ignore = {}
     for _, o in ipairs(ignore) do way_ignore[#way_ignore + 1] = o end
     for _, n in ipairs(near) do way_ignore[#way_ignore + 1] = n.book end
-    for _, s in ipairs(bf_spots(p, way_ignore, fl, job.dists)) do tries[#tries + 1] = s end
-    for _, s in ipairs(tries) do
+    local function room(s)
         local hx, hy = bf_half(fl, s.yaw)
         local top = bf_pile_top(near, s.x, s.y, hx, hy, s.fz)
         if not top or top - s.fz < BF_PILE_MAX or s.d == 0 then
             spot, base = s, math.max(s.fz, top or s.fz)
-            break
+            return true
         end
+        return false
     end
-    if not spot then return nil end   -- the player's place unreadable: the game's own fall puts it down
+    for _, s in ipairs(tries) do
+        if room(s) then break end
+    end
+    if not spot then
+        local search = bf_search(p, way_ignore, fl)
+        if not search then return nil end   -- the player's place unreadable: the game's own fall puts it down
+        -- a search that found nothing is not run again from the same place straight away
+        local none = M.bf_none
+        local again = none and none.epoch == (IA._world_epoch or 0) and os.time() - none.t < BF_RETRY_S
+            and math.abs(none.x - px) < BF_RETRY_R and math.abs(none.y - py) < BF_RETRY_R
+            and math.abs(none.z - search.z) < BF_RETRY_R
+        if again then
+            M.bf_stats.skipped = M.bf_stats.skipped + 1
+        else
+            M.bf_stats.searches = M.bf_stats.searches + 1
+            -- the first spot with room where the book lies level; failing that, the first where it spans two steps
+            local s, uneven = search.next(), nil
+            while s do
+                if s.level then
+                    if room(s) then break end
+                elseif not uneven then
+                    local hx, hy = bf_half(fl, s.yaw)
+                    local top = bf_pile_top(near, s.x, s.y, hx, hy, s.fz)
+                    if not top or top - s.fz < BF_PILE_MAX then uneven = s end
+                end
+                s = search.next()
+            end
+            if not spot and uneven then room(uneven) end
+            if search.none then
+                M.bf_none = { x = px, y = py, z = search.z, epoch = IA._world_epoch or 0, t = os.time() }
+            end
+        end
+        if not spot then room(search.feet()) end
+    end
     job.spot = spot
     if spot.d > 0 then
         M.bf_pile = { x = spot.x, y = spot.y, fz = spot.fz, yaw = spot.yaw, dir = spot.dir, d = spot.d, epoch = IA._world_epoch or 0 }
