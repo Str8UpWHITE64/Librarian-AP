@@ -3659,15 +3659,19 @@ local function mirror_now(which)
 end
 
 -- Quit and back-to-title end the session and are hookable BEFORE they run, which
--- is the only reason a save can still land. Registration waits for the widget to
--- exist and is attempted once -- retrying RegisterHook against a class that is
--- not resident is not free.
+-- is the only reason a save can still land. Registration waits for the menu's class
+-- to be resident and is attempted once -- retrying RegisterHook against a class that
+-- is not resident is not free. It does not wait for the menu itself: the widget only
+-- exists while the menu is open, and hooks put on after it first opened missed a
+-- Back to Title confirmed within the same second, which left the title counted as
+-- gameplay and skipped the save.
 local _pause_hooks_tried = false
 local PAUSE_BP = "/Game/Librarian/UI/Title/WBP_PauseMenu.WBP_PauseMenu_C:"
 gt_loop("pause_hooks", 1000, function()
     if _pause_hooks_tried then return true end
-    local menu = FindFirstOf("WBP_PauseMenu_C")
-    if not (menu and menu:IsValid()) then return false end
+    local cls
+    pcall(function() cls = StaticFindObject(PAUSE_BP:sub(1, -2)) end)
+    if not (cls and cls:IsValid()) then return false end
     _pause_hooks_tried = true
     local n = 0
     for _, fn in ipairs({ "OnQuitGame", "OnBackToTitleMenu", "OnBackToTitileScreen" }) do
