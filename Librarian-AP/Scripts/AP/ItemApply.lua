@@ -1475,7 +1475,13 @@ function M._lever_pile_drawn(book, aidx, comps)
         if comps then comps[aidx] = comp end
     end
     if not comp then return nil end
-    local cap, got = {}, false
+    -- One out table for every call. UE4SS pins every out-parameter table it is handed (a registry
+    -- reference that is never released), and with it the structs filled into it: a fresh table per
+    -- call cost about 0.6 KB of Lua heap each time (two books a frame, about 4 MB a minute), a
+    -- reused one costs a 16 byte registry slot.
+    local cap = M._lever_cap
+    if not cap then cap = {}; M._lever_cap = cap end
+    local got = false
     pcall(function() got = comp:GetInstanceTransform(ch, cap, true) end)
     if not got then return nil end
     local s, z

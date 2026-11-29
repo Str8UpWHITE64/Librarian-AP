@@ -2665,7 +2665,11 @@ function _dev.restore_book_home(book)
     -- is a concrete FHitResult, which UE4SS can marshal -- unlike the wildcard row struct that
     -- kills the process; an empty table is enough to receive it.
     local ok = false
-    pcall(function() ok = book:K2_SetActorTransform(t, false, {}, true) and true or false end)
+    -- The out table is pinned by UE4SS for good, so one is reused rather than a new one per call.
+    local sweep = _bh.xform_out
+    if not sweep then sweep = {}; _bh.xform_out = sweep end
+    for k in pairs(sweep) do sweep[k] = nil end    -- starts empty each call, as a new table did
+    pcall(function() ok = book:K2_SetActorTransform(t, false, sweep, true) and true or false end)
     if not ok then
         -- No out-parameter at all on this one, so it survives a marshalling failure above.
         pcall(function()

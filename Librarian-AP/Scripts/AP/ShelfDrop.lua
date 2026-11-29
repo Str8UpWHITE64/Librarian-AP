@@ -40,6 +40,13 @@ M._trace_state = nil      -- nil untested, "ok", or "unreadable"
 M._logged, M._near_logged = 0, 0
 M._landed = {}            -- this world's landings: { x, y, top }, for stacking
 
+-- A reused out table starts every call empty, as a fresh one did: a field a call does not write
+-- (the hit component of a trace that hit nothing, say) must not carry the last call's value.
+local function wipe(t)
+    for k in pairs(t) do t[k] = nil end
+    return t
+end
+
 local function v3(v)
     if not v then return nil end
     local x, y, z
@@ -282,7 +289,8 @@ local function ground_z(book, x, y, z_from, z_to)
         M._trace_state = "unreadable"; log("line trace: KismetSystemLibrary not found; using the case floor")
         return nil
     end
-    local hit = {}
+    local hit = M._out_trace
+    if not hit then hit = {}; M._out_trace = hit end
     local got, z, what = false, nil, nil
     local black = { R = 0, G = 0, B = 0, A = 0 }
     -- By object type first: static world, movable, physics body, destructible, so a book lying on
@@ -291,7 +299,7 @@ local function ground_z(book, x, y, z_from, z_to)
     if M._obj_trace ~= false then
         local ok = pcall(function()
             got = ksl:LineTraceSingleForObjects(book, { X = x, Y = y, Z = z_from }, { X = x, Y = y, Z = z_to },
-                { 0, 1, 3, 5 }, false, { book }, 0, hit, true, black, black, 0)
+                { 0, 1, 3, 5 }, false, { book }, 0, wipe(hit), true, black, black, 0)
             local ip = v3(hit.ImpactPoint) or v3(hit.Location)
             if ip then z = ip.Z end
         end)
@@ -303,10 +311,10 @@ local function ground_z(book, x, y, z_from, z_to)
         end
     end
     if M._obj_trace == false then
-        hit, got, z = {}, false, nil
+        got, z = false, nil
         pcall(function()
             got = ksl:LineTraceSingle(book, { X = x, Y = y, Z = z_from }, { X = x, Y = y, Z = z_to },
-                0, false, { book }, 0, hit, true, black, black, 0)
+                0, false, { book }, 0, wipe(hit), true, black, black, 0)
             local ip = v3(hit.ImpactPoint) or v3(hit.Location)
             if ip then z = ip.Z end
         end)
@@ -515,7 +523,10 @@ function M.move(IA, book, spot, why, pre)
     local rot = { Pitch = spot.pitch, Yaw = spot.yaw, Roll = spot.roll }
     pcall(function() book:SetSimulate(false) end)
     local ok = false
-    pcall(function() ok = book:K2_SetActorLocationAndRotation(loc, rot, false, {}, true) and true or false end)
+    -- The out tables of the UE4SS calls in this file are reused: it pins each one for good.
+    local sweep = M._out_land
+    if not sweep then sweep = {}; M._out_land = sweep end
+    pcall(function() ok = book:K2_SetActorLocationAndRotation(loc, rot, false, wipe(sweep), true) and true or false end)
     if not ok then
         M.stats.failed = M.stats.failed + 1
         return false
@@ -558,7 +569,9 @@ end
 function M.set_pose(IA, book, loc, rot)
     pcall(function() book:SetSimulate(false) end)
     local ok = false
-    pcall(function() ok = book:K2_SetActorLocationAndRotation(loc, rot, false, {}, true) and true or false end)
+    local sweep = M._out_pose
+    if not sweep then sweep = {}; M._out_pose = sweep end
+    pcall(function() ok = book:K2_SetActorLocationAndRotation(loc, rot, false, wipe(sweep), true) and true or false end)
     if not ok then return false end
     -- The pile instance: the game moves it to the actor (and never draws a locked book's).
     if IA.lever_pile_follow then pcall(IA.lever_pile_follow, book) end
@@ -724,10 +737,11 @@ line_hits = function(book, from, to)
     local ksl
     pcall(function() ksl = StaticFindObject(KSL_PATH) end)
     if not (ksl and ksl:IsValid()) then return true end
-    local hit, got = {}, nil
+    local hit, got = M._out_line, nil
+    if not hit then hit = {}; M._out_line = hit end
     local black = { R = 0, G = 0, B = 0, A = 0 }
     local ok = pcall(function()
-        got = ksl:LineTraceSingleForObjects(book, from, to, { 0, 1 }, false, { book }, 0, hit, true, black, black, 0)
+        got = ksl:LineTraceSingleForObjects(book, from, to, { 0, 1 }, false, { book }, 0, wipe(hit), true, black, black, 0)
     end)
     if not ok then return true end
     return got == true

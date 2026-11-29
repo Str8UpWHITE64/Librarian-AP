@@ -57,6 +57,13 @@ local function key_of(book)
     return k
 end
 
+-- A reused out table starts every call empty, as a fresh one did: a field a call does not write
+-- (the hit component of a trace that hit nothing, say) must not carry the last call's value.
+local function wipe(t)
+    for k in pairs(t) do t[k] = nil end
+    return t
+end
+
 local function v3(v)
     local x, y, z
     pcall(function() x, y, z = v.X, v.Y, v.Z end)
@@ -200,13 +207,15 @@ local function bf_trace(from, to, ignore, types, physical)
     local k
     pcall(function() k = StaticFindObject(KSL_PATH) end)
     if not (k and k:IsValid()) then M.bf_raw = "no KismetSystemLibrary"; return nil end
-    local hit, got, z, t, loc_z = {}, false, nil, nil, nil
+    local hit = M._out_trace          -- UE4SS pins every out table it is given: one is reused
+    if not hit then hit = {}; M._out_trace = hit end
+    local got, z, t, loc_z = false, nil, nil, nil
     local black = { R = 0, G = 0, B = 0, A = 0 }
     local ok, e = pcall(function()
         if physical then
-            got = k:LineTraceSingleByProfile(ignore[1], from, to, FName("PhysicsActor"), false, ignore, 0, hit, true, black, black, 0)
+            got = k:LineTraceSingleByProfile(ignore[1], from, to, FName("PhysicsActor"), false, ignore, 0, wipe(hit), true, black, black, 0)
         else
-            got = k:LineTraceSingleForObjects(ignore[1], from, to, types or { 0, 1 }, false, ignore, 0, hit, true, black, black, 0)
+            got = k:LineTraceSingleForObjects(ignore[1], from, to, types or { 0, 1 }, false, ignore, 0, wipe(hit), true, black, black, 0)
         end
         pcall(function() z = hit.ImpactPoint.Z end)
         pcall(function() loc_z = hit.Location.Z end)
@@ -245,10 +254,11 @@ end
 
 --- The book's bounds: origin and half size. nil when unreadable.
 local function bf_box(book)
-    local org, ext = {}, {}
+    local org, ext = M._out_org, M._out_ext
+    if not org then org, ext = {}, {}; M._out_org, M._out_ext = org, ext end
     local o, e
     pcall(function()
-        book:GetActorBounds(false, org, ext, false)
+        book:GetActorBounds(false, wipe(org), wipe(ext), false)
         o, e = v3(org), v3(ext)
     end)
     if o and e then return o, e end
