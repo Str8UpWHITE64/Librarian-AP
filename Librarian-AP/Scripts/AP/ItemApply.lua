@@ -328,6 +328,30 @@ M._applied_skill_counts = {}
 -- un-init), even with _gameplay_active. Set true only after a post-LoadMap delay + probe.
 M._apply_safe = false
 
+-- FindFirstOf walks the engine's whole object list: measured in game at 3 to 5 ms for an object
+-- that exists and about 13 ms for one that does not. The periodic passes ask for the same few
+-- long-lived objects every time, so the answer is kept while the world is confirmed stable
+-- (apply-safe) and unchanged, and checked for validity on every use. Outside that window, and
+-- for an object not found yet, every call is a plain FindFirstOf.
+local _first_kept = {}
+local function _first(cls)
+    if not M._apply_safe then return FindFirstOf(cls) end
+    local ep, gen = M._world_epoch or 0, M._safe_gen or 0
+    local e = _first_kept[cls]
+    if e and e.epoch == ep and e.gen == gen then
+        local obj = e.obj
+        local ok, valid = pcall(function() return obj:IsValid() end)
+        if ok and valid then return obj end
+    end
+    local obj = FindFirstOf(cls)
+    if obj and obj:IsValid() then
+        _first_kept[cls] = { obj = obj, epoch = ep, gen = gen }
+    else
+        _first_kept[cls] = nil
+    end
+    return obj
+end
+
 -- Bookcase index (section_id → array of unique case actors), built at apply-time.
 -- Reset on leaving gameplay (cases torn down on level reload).
 M._section_to_cases = {}
@@ -752,6 +776,7 @@ function M.set_apply_safe(state)
     state = state and true or false
     if M._apply_safe == state then return end
     M._apply_safe = state
+    M._safe_gen = (M._safe_gen or 0) + 1   -- objects kept by _first are looked up again
     -- Readiness-settle reset -- ONLY when LEAVING apply-safe (world changing / reloading): the bookcases
     -- are (re)streaming, so re-require the settle before the title buttons re-enable. Must NOT reset on the
     -- false->TRUE edge: the ward_ready poller latches M._ward_settled during pre-apply, and the apply-gate
@@ -931,8 +956,8 @@ function M.run_baseline_sync()
     -- mid-run save skips them (FinishRow only fires for NEW completions).
     local rows_finished = 0
     pcall(function()
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C")
-            or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C")
+            or _first("LibrarianGameInstanceBase")
         if gi and gi:IsValid() then
             local sg = gi.GameSaveData
             if sg and sg:IsValid() then
@@ -955,7 +980,7 @@ function M.run_baseline_sync()
     -- server-side state that outlives the save, so save_level_cap bounds it by this run's rows.
     local xp_level = 0
     do
-        local player = FindFirstOf("BP_LibrarianCharacter_C")
+        local player = _first("BP_LibrarianCharacter_C")
         if player and player:IsValid() then
             pcall(function()
                 local arr = player.SkillLevelUpRowNum
@@ -2811,7 +2836,25 @@ local function _label_num_to_section(n)
     return nil
 end
 
-function M._index_bookcases(silent)
+--- What identifies a list of bookcase actors: each one's address and full name, in list order.
+local function _case_list_sig(list, n)
+    local parts = {}
+    for i = 1, n do
+        local c = list[i]
+        local addr, name = "?", "?"
+        if c and c:IsValid() then
+            pcall(function() addr = tostring(c:GetAddress()) end)
+            pcall(function() name = c:GetFullName() end)
+        end
+        parts[i] = addr .. "=" .. name
+    end
+    return table.concat(parts, ";")
+end
+
+--- `live` is the caller's own fresh list of every bookcase actor, when it has one, so the
+--- object list is not walked for it again here.
+function M._index_bookcases(silent, live)
+    M._case_sig = nil
     M._section_to_cases = {}
     M._case_to_section  = {}
     -- A (re)index means our view of the world changed (e.g. quit→Continue reuses actor
@@ -2831,13 +2874,15 @@ function M._index_bookcases(silent)
     -- children via BookOrderIndex (== child's BookOrderIdx) — more reliable than
     -- ChildActorComponent:GetChildActor(), which returns nil for us.
     local boi_to_case = {}
-    local cases = FindAllOf("BookCaseBase")
+    local cases = live or FindAllOf("BookCaseBase")
     if not cases or (function() local n = 0; pcall(function() n = #cases end); return n end)() == 0 then
         cases = FindAllOf("BP_BookCase_C")
     end
+    local case_sig = nil
     if cases then
         local cn = 0
         pcall(function() cn = #cases end)
+        case_sig = _case_list_sig(cases, cn)
         for i = 1, cn do
             local c = cases[i]
             if c and c:IsValid() then
@@ -2950,10 +2995,7 @@ function M._index_bookcases(silent)
     -- artifact not in any section. Kept permanently hidden + collision-off (else placement
     -- can drop an unreachable book = softlock). Same _case_key so indexed cases aren't reclassified.
     M._stray_cases = {}
-    local all_cases = FindAllOf("BookCaseBase")
-    if not all_cases or (function() local nn = 0; pcall(function() nn = #all_cases end); return nn end)() == 0 then
-        all_cases = FindAllOf("BP_BookCase_C")
-    end
+    local all_cases = cases       -- the same actors step 1 listed, in this same call
     if all_cases then
         local an = 0
         pcall(function() an = #all_cases end)
@@ -2970,6 +3012,7 @@ function M._index_bookcases(silent)
     end
 
     M._cases_indexed = true
+    M._case_sig = case_sig
     if silent then return end
 
     local section_keys = {}
@@ -3029,9 +3072,21 @@ function M.refresh_index_if_changed()
     end
 
     M._refresh_pass = (M._refresh_pass or 0) + 1
-    local must_rebuild = (not M._cases_indexed) or (M._refresh_pass % REFRESH_FORCE_EVERY == 0)
-    if not must_rebuild and live_n == M._last_case_scan_count then
-        return false
+    local forced = (M._refresh_pass % REFRESH_FORCE_EVERY == 0)
+    if M._cases_indexed and live_n == M._last_case_scan_count then
+        if not forced then return false end
+        -- The backstop pass. The rebuild exists to catch a case swapped for another at the same
+        -- count; when the live list is actor for actor the one the index was built from, the
+        -- rebuild would produce the same index, so only its side effects are kept: every case
+        -- is warded afresh on the next bookcase pass. The rebuild itself walks the object list
+        -- three more times and re-reads every label, measured at 55 to 65 ms in one frame.
+        if M._case_sig and live and _case_list_sig(live, live_n) == M._case_sig then
+            M._case_ward_state = {}
+            M._section_sorted_cache = nil
+            M._ward_ground_truth_due = true
+            M._ward_canary = nil
+            return false
+        end
     end
     M._last_case_scan_count = live_n
 
@@ -3045,7 +3100,7 @@ function M.refresh_index_if_changed()
     -- Force re-index (silent). We blow away the old map; rebuild quietly,
     -- then log only if something changed.
     M._cases_indexed = false
-    M._index_bookcases(true)
+    M._index_bookcases(true, live_n > 0 and live or nil)
 
     local after_total = 0
     local new_sections = {}
@@ -4132,7 +4187,7 @@ local function _report_lines()
     end
     local game_rows, game_books = 0, 0
     pcall(function()
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C") or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C") or _first("LibrarianGameInstanceBase")
         local gpd = gi and gi:IsValid() and gi.GameSaveData and gi.GameSaveData.GameProgressData
         if gpd then game_rows = tonumber(gpd.CurrentFinishedRowNum) or 0; game_books = tonumber(gpd.InsertedBookNum) or 0 end
     end)
@@ -4680,8 +4735,8 @@ function M.fire_completion_passes()
     pcall(function() M.detect_completed_rows() end)
     pcall(function()
         local rf = 0
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C")
-            or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C")
+            or _first("LibrarianGameInstanceBase")
         if gi and gi:IsValid() then
             local sg = gi.GameSaveData
             if sg and sg:IsValid() then
@@ -5270,26 +5325,40 @@ M._books_placed_peak = 0
 -- Live "books placed" from the HUD widget. Multiple WBP_PlayerInfo_C exist; FindFirstOf
 -- returns a stale title-screen one reading 0, so walk FindAllOf and take the max. nil if none.
 function M._read_widget_book_count()
-    local best = -1
-    local infos = FindAllOf("WBP_PlayerInfo_C")
-    if not infos then return nil end
-    local n = 0
-    pcall(function() n = #infos end)
-    for i = 1, n do
-        local info = infos[i]
-        if info and info:IsValid() then
-            pcall(function()
-                local t = info.Text_CurrentBookNum
-                if t and t:IsValid() then
-                    local s = t:GetText():ToString()
-                    local v = tonumber(s)
-                    if v and v > best then best = v end
-                end
-            end)
+    -- The widget list is kept like _first keeps an object: while the world is apply-safe and
+    -- unchanged, and only as long as it still yields a count. Listing the widgets walks the
+    -- engine's whole object list, and this runs on a timer.
+    local ep, gen = M._world_epoch or 0, M._safe_gen or 0
+    local kept = M._apply_safe and M._info_kept
+    if kept and not (kept.epoch == ep and kept.gen == gen) then kept = nil end
+    for attempt = 1, 2 do
+        local infos = kept and kept.list or FindAllOf("WBP_PlayerInfo_C")
+        if not infos then M._info_kept = nil; return nil end
+        local best = -1
+        local n = 0
+        pcall(function() n = #infos end)
+        for i = 1, n do
+            local info = infos[i]
+            if info and info:IsValid() then
+                pcall(function()
+                    local t = info.Text_CurrentBookNum
+                    if t and t:IsValid() then
+                        local s = t:GetText():ToString()
+                        local v = tonumber(s)
+                        if v and v > best then best = v end
+                    end
+                end)
+            end
         end
+        if best >= 0 then
+            if not kept and M._apply_safe then M._info_kept = { list = infos, epoch = ep, gen = gen } end
+            return best
+        end
+        M._info_kept = nil
+        if not kept then return nil end
+        kept = nil                         -- the kept list gave nothing: list the widgets again
     end
-    if best < 0 then return nil end
-    return best
+    return nil
 end
 
 -- Highest level-up location in APClient._sent_checks (server-populated at slot_connect),
@@ -5315,8 +5384,8 @@ end
 function M.save_level_cap()
     local rows, ok = 0, false
     pcall(function()
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C")
-            or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C")
+            or _first("LibrarianGameInstanceBase")
         if gi and gi:IsValid() then
             local sg = gi.GameSaveData
             if sg and sg:IsValid() then
@@ -5332,7 +5401,7 @@ function M.save_level_cap()
     local SI = package.loaded["AP/SaveIdentity"]
     if SI and SI.fresh_world and rows > 0 then return nil end
     local lvl = 0
-    local player = FindFirstOf("BP_LibrarianCharacter_C")
+    local player = _first("BP_LibrarianCharacter_C")
     if player and player:IsValid() then
         pcall(function()
             local arr = player.SkillLevelUpRowNum
@@ -5380,13 +5449,13 @@ function M.on_level_up_event()
     -- Calibration diagnostic: log row count + XP-curve prediction at level-up time to check
     -- whether XP_CURVE matches the game's actual level-up rows. CurrentFinishedRowNum may lag 1.
     pcall(function()
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C") or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C") or _first("LibrarianGameInstanceBase")
         if not (gi and gi:IsValid()) then return end
         local sg = gi.GameSaveData
         if not (sg and sg:IsValid()) then return end
         local rf = tonumber(sg.GameProgressData.CurrentFinishedRowNum) or -1
         local xp_pred = 0
-        local player = FindFirstOf("BP_LibrarianCharacter_C")
+        local player = _first("BP_LibrarianCharacter_C")
         if player and player:IsValid() then
             pcall(function()
                 local arr = player.SkillLevelUpRowNum
@@ -5430,7 +5499,7 @@ function M.sync_progress_state()
     -- GameProgressData while sg:IsValid() still passes, AVing the chained read.
     local current_slot = nil
     pcall(function()
-        local gi = FindFirstOf("BP_LibrarianGameInstance_C") or FindFirstOf("LibrarianGameInstanceBase")
+        local gi = _first("BP_LibrarianGameInstance_C") or _first("LibrarianGameInstanceBase")
         if gi and gi:IsValid() then
             local sgn
             pcall(function() sgn = gi.SaveGameName end)
@@ -5445,7 +5514,7 @@ function M.sync_progress_state()
     local books_placed_save = 0
     if is_ap_slot then
         pcall(function()
-            local gi = FindFirstOf("BP_LibrarianGameInstance_C") or FindFirstOf("LibrarianGameInstanceBase")
+            local gi = _first("BP_LibrarianGameInstance_C") or _first("LibrarianGameInstanceBase")
             if gi and gi:IsValid() then
                 local sg
                 pcall(function() sg = gi.GameSaveData end)
@@ -5490,7 +5559,7 @@ function M.sync_progress_state()
     -- gives an unreachable 3500+).
     local current_level = 0
     do
-        local player = FindFirstOf("BP_LibrarianCharacter_C")
+        local player = _first("BP_LibrarianCharacter_C")
         if player and player:IsValid() then
             -- Split the array fetch from iteration (a reallocation between would AV arr[i]).
             local arr
@@ -5614,8 +5683,8 @@ function M._init_applied_skill_counts_from_save()
         log("[skill-baseline] fresh New Game — skills start at zero, not reading the save")
         return
     end
-    local gi = FindFirstOf("BP_LibrarianGameInstance_C")
-        or FindFirstOf("LibrarianGameInstanceBase")
+    local gi = _first("BP_LibrarianGameInstance_C")
+        or _first("LibrarianGameInstanceBase")
     if not gi or not gi:IsValid() then
         log("[skill-baseline] no GameInstance — skipping init")
         return
@@ -5668,8 +5737,8 @@ function M._refresh_hud_from_save()
         return
     end
 
-    local gi = FindFirstOf("BP_LibrarianGameInstance_C")
-        or FindFirstOf("LibrarianGameInstanceBase")
+    local gi = _first("BP_LibrarianGameInstance_C")
+        or _first("LibrarianGameInstanceBase")
     if not gi or not gi:IsValid() then return end
     local sg
     pcall(function() sg = gi.GameSaveData end)
@@ -5737,7 +5806,7 @@ function M._apply_skill(name)
         return
     end
 
-    local player = FindFirstOf("BP_LibrarianCharacter_C")
+    local player = _first("BP_LibrarianCharacter_C")
     if not player or not player:IsValid() then
         log(("requeuing %s — no player yet"):format(name))
         M._pending_skill_grants[#M._pending_skill_grants + 1] = name
@@ -5932,7 +6001,7 @@ function M._restore_attune_base()
     for _, cfg in ipairs(ATTUNE_SKILLS) do
         local base = M._attune_base[cfg.cls]
         if base then
-            local so = FindFirstOf(cfg.cls)
+            local so = _first(cfg.cls)
             if so and so:IsValid() then
                 pcall(function()
                     local cd = so.CoolDownTimePreLevel
@@ -5986,7 +6055,7 @@ function M.apply_attunement(elapsed)
     M._attune_log_state = M._attune_log_state or {}
     local any_mod = false
     for _, cfg in ipairs(ATTUNE_SKILLS) do
-        local so = FindFirstOf(cfg.cls)
+        local so = _first(cfg.cls)
         if so and so:IsValid() then
             local fatigued = (M._fatigue_active[cfg.name] or 0) > 0
             -- Capture the game's default arrays once. Skip while fatigued so a mod hot-reload
@@ -6121,7 +6190,7 @@ function M.apply_bag_capacity()
         M._bag_live_max = 15
         log("[bag] bootstrapped live=15 (both chests grabbed)")
     end
-    local player = FindFirstOf("BP_LibrarianCharacter_C")
+    local player = _first("BP_LibrarianCharacter_C")
     if not player or not player:IsValid() then return end
     local target = 15   -- base 10 + both chests (Azure +2, Golden +3)
     for _, cfg in ipairs(BAG_ITEMS) do
@@ -6167,7 +6236,7 @@ function M.recover_orphaned_bag_books()
         return
     end
 
-    local player = FindFirstOf("BP_LibrarianCharacter_C")
+    local player = _first("BP_LibrarianCharacter_C")
     if not (player and player:IsValid()) then return end
     local bag
     pcall(function() bag = player.ItemBagComponent end)
