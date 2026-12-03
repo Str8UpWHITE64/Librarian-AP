@@ -5,7 +5,7 @@
 local APConfig = {}
 
 local DEFAULTS = {
-    server = "localhost:38281",
+    server = "archipelago.gg:",
     slot = "",
     password = "",
     game = "Librarian Tidy Up the Arcane Library",

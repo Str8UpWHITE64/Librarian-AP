@@ -33,7 +33,7 @@ Where the files land:
 2. Set `name: Player1` and any options you want. Put the file in `Players/`.
 3. Click **Generate**. Host the `.archipelago` file, or upload it.
 4. Start the game. The Archipelago Connection menu opens at the title screen. Press **F4** to show or hide it.
-5. Enter the server (for example `localhost:38281`), your slot name (`Player1`) and the password, if any. Click **Connect**.
+5. The server box starts with `archipelago.gg:`. Add your room's port, for example `archipelago.gg:38281`. Enter your slot name (`Player1`) and the password, if any. Click **Connect**.
 6. The mod starts or loads the run for you. Wait 10 to 20 seconds while the shelves are set up.
 7. Shelve books. Checks go out, items come in. When you reach your goal, the way out opens. Walk to the door.
 

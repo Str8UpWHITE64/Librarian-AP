@@ -21,7 +21,7 @@ local Client = {
     enabled = false,
 
     -- Config (populated from ap_config.json)
-    server = "localhost:38281",
+    server = "archipelago.gg:",
     slot = "",
     password = "",
     game = "Librarian Tidy Up the Arcane Library",
