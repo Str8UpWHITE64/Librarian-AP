@@ -1734,7 +1734,9 @@ local function compose_title_status_text()
         ap_part = "AP: not connected"
     end
 
-    return string.format("%s | LibAP v%s | %s", game_part, MOD_VERSION, ap_part)
+    local VC = package.loaded["AP/VersionCheck"]
+    local vtag = VC and VC.title_tag and VC.title_tag() or ""
+    return string.format("%s | LibAP v%s | %s%s", game_part, MOD_VERSION, ap_part, vtag)
 end
 
 -- Logging-only: tv:SetText(luaString) crashes (UE wants an FText UE4SS Lua won't auto-wrap).
@@ -4487,6 +4489,7 @@ ItemApply._goal_met = function() return _bh.goal_reached and true or false end
 local APConfig = require("AP/APConfig")
 local HUD = require("AP/HUD")
 local SaveIdentity = require("AP/SaveIdentity")
+require("AP/VersionCheck").mod_version = MOD_VERSION
 
 -- Open the crash breadcrumb ledger now, before any world mutation can fire. Re-opened
 -- with the seed on slot connect (header then carries it for triage). See AP/trace.lua.

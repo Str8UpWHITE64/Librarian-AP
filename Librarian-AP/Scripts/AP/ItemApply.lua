@@ -512,6 +512,7 @@ function M.set_slot_data(slot_data)
     end
 
     log("slot_data version=" .. tostring(slot_data.version or "?"))
+    do local VC = package.loaded["AP/VersionCheck"]; if VC then pcall(function() VC.check(slot_data.version) end) end end
 
     -- Derived lookups (per-seed, built once) so the per-book warding decision is cheap:
     --   _series_to_section[name]     = section_id
