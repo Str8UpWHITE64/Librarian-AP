@@ -56,7 +56,7 @@ ID layout within LOCATION_ID_BASE:
 
 from enum import IntEnum
 from typing import NamedTuple
-from BaseClasses import Location
+from BaseClasses import Entrance, Location, Region
 
 from . import data
 
@@ -89,6 +89,27 @@ class LibrarianLocationData(NamedTuple):
     name: str
     code: int | None              # offset within LOCATION_ID_BASE; None for events
     category: LibrarianLocationCategory
+
+
+class LibrarianEntrance(Entrance):
+    """An entrance that tells its world when its rule is replaced after set_rules, so
+    the reachability shortcuts (see World._reach_open_regions_directly) can be dropped:
+    another world's stage (SlotLock wraps the origin exits) may add a condition they
+    never saw."""
+
+    on_rule_change = None
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == "access_rule":
+            self.__dict__.pop("can_reach", None)
+            cb = self.__dict__.get("on_rule_change")
+            if cb is not None:
+                cb()
+
+
+class LibrarianRegion(Region):
+    entrance_type = LibrarianEntrance
 
 
 class LibrarianLocation(Location):

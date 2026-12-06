@@ -48,7 +48,7 @@ from .Items import (
     book_bundle_name,
 )
 from .Locations import (
-    LibrarianLocation,
+    LibrarianLocation, LibrarianRegion,
     LibrarianLocationCategory,
     location_dictionary,
     location_name_groups,
@@ -1102,8 +1102,8 @@ class LibrarianWorld(World):
             self.options.series_per_unlock.value = 5
 
     def create_regions(self) -> None:
-        menu = Region("Menu", self.player, self.multiworld)
-        library = Region("Library", self.player, self.multiworld)
+        menu = LibrarianRegion("Menu", self.player, self.multiworld)
+        library = LibrarianRegion("Library", self.player, self.multiworld)
         self.multiworld.regions.extend([menu, library])
         menu.connect(library, "Enter Library")
 
@@ -1120,7 +1120,7 @@ class LibrarianWorld(World):
         # Per-section regions — only for active sections (floor goals
         # exclude the other floor entirely from the location pool).
         for section in self.active_sections:
-            region = Region(f"Section {section.id}", self.player, self.multiworld)
+            region = LibrarianRegion(f"Section {section.id}", self.player, self.multiworld)
             self.multiworld.regions.append(region)
             library.connect(region, f"Open Section {section.id}")
 
@@ -1223,7 +1223,7 @@ class LibrarianWorld(World):
         key = (kind, k)
         region = cache.get(key)
         if region is None:
-            region = Region(f"{kind} {k}", self.player, self.multiworld)
+            region = LibrarianRegion(f"{kind} {k}", self.player, self.multiworld)
             self.multiworld.regions.append(region)
             library.connect(region, f"Open {kind} {k}")
             cache[key] = region
@@ -1242,7 +1242,7 @@ class LibrarianWorld(World):
                 self.player, name, self.location_name_to_id.get(name), library))
 
         for section in self.active_sections:
-            region = Region(f"Section {section.id}", self.player, mw)
+            region = LibrarianRegion(f"Section {section.id}", self.player, mw)
             mw.regions.append(region)
             library.connect(region, f"Open Section {section.id}")
             sec_name = section_completion_name(section.id)
@@ -1282,7 +1282,7 @@ class LibrarianWorld(World):
         deferred_books: list = []
 
         for section in self.active_sections:
-            region = Region(f"Section {section.id}", self.player, mw)
+            region = LibrarianRegion(f"Section {section.id}", self.player, mw)
             mw.regions.append(region)
             library.connect(region, f"Open Section {section.id}")
             for series in section.series:
@@ -2896,6 +2896,22 @@ class LibrarianWorld(World):
                             return True
                         return False
                 ent.can_reach = can_reach
+
+        # Another world may still change our rules (SlotLock wraps the origin exits and
+        # locations once every world's rules are set). A shortcut was built from the
+        # rules as they are now, so the first changed entrance drops all of them and
+        # every can_reach is the stock one again, which reads the live rules. A changed
+        # location rule drops only its own shortcut (LibrarianLocation.__setattr__), but
+        # an always-open region also stops being open when an entrance changes.
+        def drop_shortcuts() -> None:
+            for ent in self.multiworld.get_entrances(p):
+                ent.__dict__.pop("can_reach", None)
+                ent.__dict__.pop("on_rule_change", None)
+            for loc in self.multiworld.get_locations(p):
+                loc.__dict__.pop("can_reach", None)
+
+        for ent in self.multiworld.get_entrances(p):
+            ent.on_rule_change = drop_shortcuts
 
     def _set_rules_by_mode(self) -> None:
         # opt-in: book_sanity / per-series items use separate rules paths so the
