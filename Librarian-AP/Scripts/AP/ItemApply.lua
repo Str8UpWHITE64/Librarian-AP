@@ -4322,6 +4322,11 @@ function M.diagnostic_report()
     local RL = package.loaded["AP/runlog"]
     if RL then RL.force = "report" end
     for _, l in ipairs(lines) do log(l) end
+    pcall(function()                                    -- bundle seeds: what each series still needs
+        local BV = require("AP/BundleView")
+        local H = package.loaded["AP/HUD"]
+        BV.report(M._slot_data, M._received_counts, log, H and H.notify)
+    end)
     if RL then RL.force = nil end
     pcall(function()
         local H = package.loaded["AP/HUD"]
