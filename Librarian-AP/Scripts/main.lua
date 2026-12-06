@@ -39,8 +39,8 @@ local function diag_flags_str()
                     "BOOK_ACTOR_GAMETHREAD", "WARD_GROUND_TRUTH", "CASE_WARD_GAMETHREAD",
                     "NAMED_HOOKS", "BOOK_EVENT_HOOKS",
                     "BOOK_EVENT_REVEAL", "BOOK_EVENT_GRABFIX", "BOOK_OPACITY_FIX",
-                    "BOOK_REFRESH_FIX", "BOOK_REFRESH_SWEEP",
-                    "BOOK_ACTOR_RECONCILE", "BOOK_INVIS_SCAN" }
+                    "BOOK_REFRESH_FIX",
+                    "BOOK_ACTOR_RECONCILE" }
     local parts = {}
     for _, k in ipairs(order) do parts[#parts + 1] = k .. "=" .. tostring(diag_on(k)) end
     return table.concat(parts, ",")
@@ -572,44 +572,6 @@ local function _inspect_pile(b)
         bd2 and tostring(math.floor(math.sqrt(bd2))) or "?", tostring(bz))
 end
 
--- Proactive RefreshInfo sweep: redraw every unwarded book in chunks so a corrupt one (invisible
--- but correct identity) self-heals without a grab. Can't detect broken books by value, so redraw
--- all; RefreshInfo re-derives look from BookInfo (no-op for healthy, rebuild for corrupt) and is a
--- redraw the Tick won't revert (no churn). World-epoch guarded. Gated BOOK_REFRESH_SWEEP.
-local _rsw_books, _rsw_n, _rsw_cursor, _rsw_epoch, _rsw_uw = nil, 0, 1, nil, nil
-local RSWEEP_BUDGET = 12
-local function _refresh_sweep_step()
-    if not diag_on("BOOK_REFRESH_SWEEP") then return end
-    local IA = package.loaded["AP/ItemApply"]
-    if not (IA and IA._apply_safe and IA._book_valid_asset_idx and IA._asset_to_series
-            and IA._compute_unwarded_set) then return end
-    if _rsw_books and (IA._world_epoch or 0) ~= (_rsw_epoch or 0) then _rsw_books = nil end
-    if not _rsw_books or _rsw_cursor > _rsw_n then
-        _rsw_books = FindAllOf("BP_GrabbingBook_C")
-        _rsw_n = 0; if _rsw_books then pcall(function() _rsw_n = #_rsw_books end) end
-        _rsw_cursor = 1
-        _rsw_epoch = IA._world_epoch
-        -- GAME THREAD (rides SetActorVisible): cache the snapshot ref, never compute on this thread.
-        _rsw_uw = IA._unwarded_snapshot
-        if _rsw_n == 0 then return end
-    end
-    local uw = _rsw_uw
-    if not uw then return end
-    local last = math.min(_rsw_cursor + RSWEEP_BUDGET - 1, _rsw_n)
-    for i = _rsw_cursor, last do
-        local b = _rsw_books[i]
-        if b and b:IsValid() then
-            local aidx = IA._book_valid_asset_idx(b)
-            local series = aidx and IA._asset_to_series[aidx]
-            if series and uw[series] then
-                pcall(function() b:RefreshInfo() end)
-                _bh.rsweep = (_bh.rsweep or 0) + 1
-            end
-        end
-    end
-    _rsw_cursor = last + 1
-end
-
 -- Shared grab-path check, called from BOTH GrabFromPlayer and CanBeGrab (routing through both
 -- hedges against GrabFromPlayer not firing). Logs the book's full visibility state, then restores
 -- an unwarded book that's hidden. Logging gated BOOK_EVENT_HOOKS, restore gated BOOK_EVENT_GRABFIX.
@@ -667,14 +629,14 @@ local function _bh_grab_check(b, tag)
         or (meshz_off > 1000.0)
     -- Dump full state for the first 5 grabs (baseline) AND any broken-looking grab beyond that
     -- (bounded), so an intermittent invisible book is captured long after the baseline cap.
-    local dump = (tag == "SCAN") or (_bh.grab_samples < 5) or (looks_broken and (_bh.broken_dumps or 0) < 60)
+    local dump = (_bh.grab_samples < 5) or (looks_broken and (_bh.broken_dumps or 0) < 60)
     if dump then
         if looks_broken then
             _bh.broken_dumps = (_bh.broken_dumps or 0) + 1
             log(("[book-hook] *** BROKEN-GRAB *** %s series=%s unwarded=%s bHidden=%s meshHidden=%s meshVis=%s opacity=%s scaleX=%s meshZoff=%.1f"):format(
                 tostring(tag), tostring(series), tostring(unwarded_here), tostring(bhidden),
                 tostring(mesh_hidden), tostring(mesh_vis), tostring(opacity), tostring(scalex), meshz_off))
-        elseif tag ~= "SCAN" then
+        else
             _bh.grab_samples = _bh.grab_samples + 1
         end
         log(("[book-hook] %s series=%s unwarded=%s bHidden=%s meshHidden=%s meshVis=%s opacity=%s scaleX=%s mat=%s"):format(
@@ -770,7 +732,6 @@ local function try_register_book_hooks()
             local IA = package.loaded["AP/ItemApply"]
             if IA and IA._lever_busy then return end
             _bh.setvis = _bh.setvis + 1
-            pcall(_refresh_sweep_step)    -- proactive: redraw unwarded books in chunks (heal corrupt ones)
             -- A locked book has no pile link (ItemApply.lever_hide), so the game's call does nothing
             -- for it. One whose link has come back is locked again on the next tick. For an unlocked
             -- one, REVEAL-complete below rides the game's own show call.
@@ -1312,111 +1273,13 @@ local function bh_report_periodic()
     if not diag_on("BOOK_EVENT_HOOKS") then return end
     _bh_report_tick = _bh_report_tick + 1
     if _bh_report_tick % 60 ~= 0 then return end  -- ~every 5 min (60 ticks of the 5s loop)
-    -- refresh-grab is reported alongside refresh-sweep: the grab-path redraw rewrites book
-    -- materials, and leaving it out of this line hid it while a material-state bug was being
-    -- chased through the counters that were printed.
-    log(("[book-hook] counts: SetActorVisible=%d (rev=%d) SetBookInfo=%d CanBeGrab=%d Grab=%d (grabfix=%d) refresh-grab=%d refresh-sweep=%d | magic: anchored=%d cleared=%d fx-denied=%d bag-evicted=%d"):format(
+    log(("[book-hook] counts: SetActorVisible=%d (rev=%d) SetBookInfo=%d CanBeGrab=%d Grab=%d (grabfix=%d) refresh-grab=%d | magic: anchored=%d cleared=%d fx-denied=%d bag-evicted=%d"):format(
         _bh.setvis, _bh.revealed, _bh.setinfo, _bh.canbegrab,
-        _bh.grabbed, _bh.grabfix, _bh.refreshed or 0, _bh.rsweep or 0,
+        _bh.grabbed, _bh.grabfix, _bh.refreshed or 0,
         _bh.ward_attached or 0, _bh.ward_detached or 0,
         _bh.fx_denied or 0, _bh.bag_evicted or 0))
 end
 
--- ============================================================================
--- Passive invisible-book scanner. The "visible in pile, invisible when held" bug
--- leaves no flag/material/transform trace; only WasRecentlyRendered exposes it.
--- Every 5s, walk a budget of unwarded shown books; one NEAR + shown-but-not-drawn
--- across INVIS_STREAK scans is a SUSPECT, dumped once. Gated BOOK_INVIS_SCAN;
--- budgeted so it never starves the AP poll loop. The fault it hunts is the stuck render proxy
--- described under Known issues in the README, which the mod cannot fix from its side.
--- ============================================================================
-local _invis_books, _invis_cursor, _invis_n, _invis_epoch, _invis_uw = nil, 1, 0, nil, nil
-local _invis_streak, _invis_dumped = {}, {}
-local _invis_sw_shown, _invis_sw_notdrawn, _invis_sw_nearnd, _invis_sw_suspects = 0, 0, 0, 0
-local INVIS_BUDGET = 400
-local INVIS_STREAK = 3        -- consecutive NEAR shown-but-not-drawn scans before we call it a suspect
-local INVIS_NEAR   = 2000.0   -- "near the player" radius (UE cm). Beyond this, not-drawn = normal cull
-local INVIS_NEAR2  = INVIS_NEAR * INVIS_NEAR
-
-local function _invis_scan_step()
-    if not diag_on("BOOK_INVIS_SCAN") then return end
-    local IA = package.loaded["AP/ItemApply"]
-    if not (IA and IA._apply_safe and IA._book_valid_asset_idx and IA._asset_to_series
-            and IA._compute_unwarded_set) then return end
-    if _invis_books and (IA._world_epoch or 0) ~= (_invis_epoch or 0) then
-        _invis_books = nil; _invis_streak = {}; _invis_dumped = {}
-    end
-    if not _invis_books or _invis_cursor > _invis_n then
-        -- Sweep boundary: report (only if something was not-drawn), then reset snapshot + counters.
-        if (_invis_sw_notdrawn or 0) > 0 or (_invis_sw_suspects or 0) > 0 then
-            log(("[invis-scan] census: shown(bHidden=false)=%d notDrawn=%d nearNotDrawn=%d newSuspects=%d (of %d actors)"):format(
-                _invis_sw_shown, _invis_sw_notdrawn, _invis_sw_nearnd, _invis_sw_suspects, _invis_n or 0))
-        end
-        _invis_books = FindAllOf("BP_GrabbingBook_C")
-        _invis_n = 0; if _invis_books then pcall(function() _invis_n = #_invis_books end) end
-        _invis_cursor = 1
-        _invis_epoch = IA._world_epoch
-        _invis_sw_shown, _invis_sw_notdrawn, _invis_sw_nearnd, _invis_sw_suspects = 0, 0, 0, 0
-        -- GAME THREAD: cache the snapshot ref, never compute on this thread.
-        _invis_uw = IA._unwarded_snapshot
-        if _invis_n == 0 then return end
-    end
-    local uw = _invis_uw
-    if not uw then return end
-    -- Player location (once per pass). Far + not-drawn = normal cull; only NEAR + not-drawn is a
-    -- suspect. No player loc -> px nil -> nothing near -> no suspects (safe no-op).
-    local px, py, pz = nil, nil, nil
-    do
-        local pawn = FindFirstOf("BP_LibrarianCharacter_C")
-        if pawn and pawn:IsValid() then
-            pcall(function() local loc = pawn:K2_GetActorLocation(); px, py, pz = loc.X, loc.Y, loc.Z end)
-        end
-    end
-    local last = math.min(_invis_cursor + INVIS_BUDGET - 1, _invis_n)
-    for i = _invis_cursor, last do
-        local b = _invis_books[i]
-        if b and b:IsValid() then
-            local aidx = IA._book_valid_asset_idx(b)
-            local series = aidx and IA._asset_to_series[aidx]
-            if series and uw[series] then
-                local hid; pcall(function() hid = b.bHidden end)
-                if hid == false then
-                    _invis_sw_shown = _invis_sw_shown + 1
-                    local ar; pcall(function() ar = b:WasRecentlyRendered(0.5) end)
-                    local key; pcall(function() key = b:GetFullName() end)
-                    if ar == false then
-                        _invis_sw_notdrawn = _invis_sw_notdrawn + 1
-                        -- Proximity gate: far + not-drawn = normal cull (ignore). Only NEAR books count.
-                        local near = false
-                        if px then
-                            local bl; pcall(function() bl = b:K2_GetActorLocation() end)
-                            if bl then
-                                local dx, dy, dz = (bl.X or 0) - px, (bl.Y or 0) - py, (bl.Z or 0) - pz
-                                if (dx*dx + dy*dy + dz*dz) < INVIS_NEAR2 then near = true end
-                            end
-                        end
-                        if near and key then
-                            _invis_sw_nearnd = _invis_sw_nearnd + 1
-                            _invis_streak[key] = (_invis_streak[key] or 0) + 1
-                            if _invis_streak[key] >= INVIS_STREAK and not _invis_dumped[key] then
-                                _invis_dumped[key] = true
-                                _invis_sw_suspects = _invis_sw_suspects + 1
-                                log(("[invis-scan] *** SUSPECT *** series=%s streak=%d -- NEAR player + SHOWN but NOT drawn across %d scans; full dump follows:"):format(
-                                    tostring(series), _invis_streak[key], _invis_streak[key]))
-                                pcall(function() _bh_grab_check(b, "SCAN") end)
-                            end
-                        elseif key then
-                            _invis_streak[key] = nil   -- far / no player loc -> not a suspect, clear streak
-                        end
-                    elseif key then
-                        _invis_streak[key] = nil   -- drawn this scan -> not stuck, clear streak
-                    end
-                end
-            end
-        end
-    end
-    _invis_cursor = last + 1
-end
 
 
 
@@ -2176,7 +2039,6 @@ local function start_gameplay_loops()
         -- Re-asserts collision + SM_Book_1 mesh on unwarded books whose flags drifted (heals
         -- visible-not-grabbable + grabbable-invisible). Read-before-write, gated BOOK_ACTOR_RECONCILE.
         pcall(function() IA.reconcile_book_actors() end)
-        pcall(_invis_scan_step)   -- passive invisible-book detector (off by default)
         return false
     end)
 

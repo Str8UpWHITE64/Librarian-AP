@@ -41,11 +41,6 @@ return {
     -- On grab, RefreshInfo() to redraw a book with corrupt display (bad tint / invisible).
     BOOK_REFRESH_FIX   = true,
 
-    -- Proactively RefreshInfo() unwarded books so corruption self-heals as you walk past.
-    -- OFF: RefreshInfo on a cached book that's mid-destruction during heavy manipulation = a native
-    -- AV. Grab-path BOOK_REFRESH_FIX still covers the targeted case. Set true to re-enable.
-    BOOK_REFRESH_SWEEP = false,
-
     -- Every 5s, re-assert collision + mesh-visible on unwarded books (heals flag drift). Logs only on a fix.
     BOOK_ACTOR_RECONCILE = true,
 
@@ -105,10 +100,6 @@ return {
     -- persists carry capacity only up to 15, so saving while holding more restores the surplus into
     -- limbo -- following the player, undroppable. Off = the player must drop below 15 before saving.
     BAG_ORPHAN_RECOVERY = true,
-
-    -- Passive invisible-book scanner. OFF: too noisy without a camera-FOV filter -- "shown but not
-    -- drawn" is dominated by ordinary off-screen culling and floods the log.
-    BOOK_INVIS_SCAN = false,
 
     -- Single-thread mode. Drives AP client create + poll() + item-apply AND all warding on ONE thread
     -- (the BP_LibrarianCharacter pawn tick) instead of the async LoopAsync, so DLL + apply + warding +
