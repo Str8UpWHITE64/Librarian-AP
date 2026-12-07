@@ -458,6 +458,10 @@ function M.tick()
             M.stop_drain(true)
             S.drain = nil
         end
+    elseif S.frame % 2 == 0 then
+        -- once the sending is over: books stacked on a loose book that was itself sent home are put down
+        local SD = shelf_drop()
+        if SD and SD.settle and SD._rest and #SD._rest > 0 then pcall(SD.settle, IA, 3) end
     end
 
     -- find the stone (a second at a time) and keep it switched on while more than 20 books are left

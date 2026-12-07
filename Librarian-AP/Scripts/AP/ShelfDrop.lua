@@ -23,6 +23,8 @@ local STACK_R = 30.0          -- a landing this close to one already made goes o
 local UPPER_REACH = 250.0     -- an upper floor counts only this far below the book it takes
 local UPPER_FLAT = 5          -- and only when this many steps out (75 units deep) find that same floor
 local LOW_START = 100.0       -- the low trace starts this far over the case's base
+local COVER = 50.0            -- a landing needs this much clear air over the floor, or it is under scenery
+local HELD = 6.0              -- a book earlier landed here still counts if it is within this of where it was put
 local KNEE = 20.0             -- the way out from the face is tested this far over the floor
 local PLAYER_LEVEL = 10.0     -- the player stands on a floor when their own floor is within this of it
 local line_hits, player_floor -- set further down, beside off_case
@@ -38,7 +40,8 @@ M._done = {}              -- book full name -> true once judged this world
 M._cases, M._cases_epoch = nil, nil
 M._trace_state = nil      -- nil untested, "ok", or "unreadable"
 M._logged, M._near_logged = 0, 0
-M._landed = {}            -- this world's landings: { x, y, top }, for stacking
+M._landed = {}            -- this world's landings: { x, y, z, top, b }, for stacking while the book is still there
+M._rest = {}              -- stacked landings not yet checked to be resting on something: { b, x, y, z, base, lift, rot }
 
 -- A reused out table starts every call empty, as a fresh one did: a field a call does not write
 -- (the hit component of a trace that hit nothing, say) must not carry the last call's value.
@@ -215,7 +218,7 @@ local function cases(IA)
         end
     end
     M._cases, M._cases_epoch = list, IA._world_epoch or 0
-    M._done, M._landed = {}, {}
+    M._done, M._landed, M._rest = {}, {}, {}
     log(("bookcases: %d of %d read, %d mesh pieces, %d fronts from the slot billboards"):format(
         #list, n_all, n_parts, fronts))
     return list
@@ -411,6 +414,38 @@ function M.trace_spots(book, spot, st, n)
     return st.done
 end
 
+--- Check stacked landings still rest on something, n of them (all when nil): a book that hangs more than
+--- REST_GAP over what is under it goes down onto it. Returns true when none are left to check.
+local REST_GAP = 4.0
+function M.settle(IA, n)
+    n = n or math.huge
+    while n > 0 and #M._rest > 0 do
+        local r = table.remove(M._rest, 1)
+        n = n - 1
+        local b = r.b
+        local ok, here = pcall(function() return b:IsValid() and b:K2_GetActorLocation() end)
+        if ok and here and math.abs(here.X - r.x) <= HELD and math.abs(here.Y - r.y) <= HELD and math.abs(here.Z - r.z) <= HELD then
+            local gz = ground_z(b, r.x, r.y, r.base + 6, r.base - 250)
+            if gz and gz < r.base - REST_GAP then
+                local loc = { X = r.x, Y = r.y, Z = gz + r.lift }
+                local done = false
+                local sweep = M._out_land
+                if not sweep then sweep = {}; M._out_land = sweep end
+                pcall(function() done = b:K2_SetActorLocationAndRotation(loc, r.rot, false, wipe(sweep), true) and true or false end)
+                if done then
+                    if IA and IA.lever_pile_follow then pcall(IA.lever_pile_follow, b) end
+                    for _, l in ipairs(M._landed) do
+                        if l.b == b then l.z, l.top = loc.Z, loc.Z + r.lift end
+                    end
+                    M.stats.settled = (M.stats.settled or 0) + 1
+                    log(("settled: a book left %.0f over the floor was put down onto what is under it"):format(r.base - gz))
+                end
+            end
+        end
+    end
+    return #M._rest == 0
+end
+
 --- Put a book on its floor spot: actor and pile instance together, physics off, as the proven
 --- home restore does. Returns true on a move.
 --- pre: the state of trace_spots when its traces were made by the caller, in pieces.
@@ -455,13 +490,18 @@ function M.move(IA, book, spot, why, pre)
             -- books spilled together lie side by side instead of on each other
             -- low_start: the way out from the case's face to the spot is open at knee height, so
             -- the spot is the floor in front of the case and not a space closed off under something
-            local open = {}
+            local open, cover = {}, {}
             local function path_ok(i, c)
                 -- spread (a spill): the book must lie loose where it lands, not on a plinth or the
                 -- top of a low case (measured: one landed 35 up on something by the 1D cabinet)
                 if spot.spread and case_resting(IA, { X = c.x, Y = c.y, Z = hits[i] + spot.lift }) then
                     return false
                 end
+                if cover[i] == nil then
+                    -- clear air over the spot, or the book would lie under a table, a beam, a ledge
+                    cover[i] = not line_hits(book, { X = c.x, Y = c.y, Z = hits[i] + 2 }, { X = c.x, Y = c.y, Z = hits[i] + COVER })
+                end
+                if not cover[i] then return false end
                 if not spot.low_start then return true end
                 if open[i] == nil then
                     local z = spot.floor_z + KNEE
@@ -500,9 +540,23 @@ function M.move(IA, book, spot, why, pre)
                 end
             end
         end
-        for _, l in ipairs(M._landed) do
+        -- only a landing whose book is still lying where it was put: one picked up since leaves
+        -- nothing to rest on, and the next book would hang over the floor
+        local i = 1
+        while i <= #M._landed do
+            local l = M._landed[i]
             local dx, dy = l.x - pick.x, l.y - pick.y
-            if dx * dx + dy * dy <= STACK_R * STACK_R and l.top > top then top = l.top end
+            local drop = false
+            if dx * dx + dy * dy <= STACK_R * STACK_R and l.top > top then
+                local here
+                pcall(function() here = l.b:K2_GetActorLocation() end)
+                if here and math.abs(here.X - l.x) <= HELD and math.abs(here.Y - l.y) <= HELD and math.abs(here.Z - l.z) <= HELD then
+                    top = l.top
+                else
+                    drop = true
+                end
+            end
+            if drop then table.remove(M._landed, i) else i = i + 1 end
         end
         if top > gz + 1 then ground = "books on the floor" end
         gz = top
@@ -535,7 +589,12 @@ function M.move(IA, book, spot, why, pre)
     -- Second layer: the pile instance, which is what the far view draws. The game moves it to the
     -- actor (and never draws a locked book's).
     if IA.lever_pile_follow then pcall(IA.lever_pile_follow, book) end
-    M._landed[#M._landed + 1] = { x = loc.X, y = loc.Y, top = loc.Z + spot.lift }
+    M._landed[#M._landed + 1] = { x = loc.X, y = loc.Y, z = loc.Z, top = loc.Z + spot.lift, b = book }
+    if ground:sub(1, 5) == "books" then
+        -- stacked on a book the trace found: if that one is a loose book sent home later in the same
+        -- send, this one is left hanging. settle() looks again once the sending is over.
+        M._rest[#M._rest + 1] = { b = book, x = loc.X, y = loc.Y, z = loc.Z, base = gz, lift = spot.lift, rot = rot }
+    end
     M.last_pose = { loc = loc, rot = rot }
     M.stats.moved = M.stats.moved + 1
     if M._logged < 100 then
