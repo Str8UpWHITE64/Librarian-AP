@@ -110,4 +110,8 @@ return {
     -- flags default ON here, so main.lua gates on the RAW value == true (not diag_on). Strip this flag
     -- + AP/probe.lua + the main.lua require before release.
     PROBE_MODE = false,
+
+    -- Test copies only. true -> Steam achievements are refused outside AP runs too (the harness sets it).
+    -- Ships OFF: players keep their achievements in vanilla play. Gated on the raw value == true.
+    ACHIEVEMENTS_ALWAYS_BLOCK = false,
 }

@@ -4348,6 +4348,8 @@ local ItemApply = require("AP/ItemApply")
 ItemApply._ward_anchor = _bh.set_ward_attach
 -- Traps are dropped once the goal is reached.
 ItemApply._goal_met = function() return _bh.goal_reached and true or false end
+-- Steam achievements are refused during an AP run (AP/Achievements); vanilla play keeps them.
+pcall(function() require("AP/Achievements").install() end)
 local APConfig = require("AP/APConfig")
 local HUD = require("AP/HUD")
 local SaveIdentity = require("AP/SaveIdentity")
