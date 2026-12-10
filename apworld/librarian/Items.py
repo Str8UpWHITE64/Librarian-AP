@@ -263,7 +263,8 @@ _fatigue_items: list[LibrarianItemData] = [
 ]
 
 # Non-skill traps. Item names are the kind plus " Trap"; the kinds are the contract with the client's trap dispatch table (AP/Traps.lua).
-TRAP_NAMES_OTHER = ("Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill")
+TRAP_NAMES_OTHER = ("Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill",
+                    "Return to Origin")
 
 _other_trap_items: list[LibrarianItemData] = [
     LibrarianItemData(f"{name} Trap", 312 + i, LibrarianItemCategory.TRAP, ItemClassification.trap)

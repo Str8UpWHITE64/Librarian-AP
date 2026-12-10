@@ -398,11 +398,12 @@ that trap off. The defaults:
     Butterfingers: 2
     Scramble Shelf: 1
     Shelf Spill: 1
+    Return to Origin: 2
 ```
 
 In the multiworld each trap shows up as an item named with "Trap" on the end:
 `Floor Shuffle Trap`, `Veil Trap`, `Butterfingers Trap`, `Scramble Shelf Trap`,
-`Shelf Spill Trap`, and one `<skill> Fatigue Trap` per skill (`Sort Fatigue Trap`,
+`Shelf Spill Trap`, `Return to Origin Trap`, and one `<skill> Fatigue Trap` per skill (`Sort Fatigue Trap`,
 `Shelf Guide Fatigue Trap` and so on). The `trap_weights` keys stay the
 short names, so existing YAMLs keep working.
 
@@ -417,6 +418,7 @@ Player2". Older item names without "Trap" still work too.
 | `Butterfingers` | Some of the books in your hands, from one up to all of them, fall to the floor beside you in a pile. |
 | `Scramble Shelf` | A few books in a row you have not finished trade places. A notice names the bookcase and row. |
 | `Shelf Spill` | A few books in a row you have not finished fall out onto the floor in front of their bookcase. A notice names the bookcase and row. |
+| `Return to Origin` | Up to 10 random loose books that are lying away from their starting spot go back to it, the way the Recall Stone sends them. Books you are holding, books on a shelf and books you have not unlocked are never touched, so no check is lost. |
 
 The two shelf traps never touch a finished row, so a row you completed, and the
 check it gave, stay done. They have half the default weight of the others

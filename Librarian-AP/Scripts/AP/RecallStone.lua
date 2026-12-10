@@ -107,12 +107,8 @@ local function flying(b)
     return false
 end
 
---- Every book the stone's confirm loop would take gets AttachedActor = the stone, so it skips them. The books that
---- are really loose (unlocked, not held, not on a shelf, drawn, still, not placed by a trap) are kept to be sent home.
-local function set_guard(stone)
-    local IA = package.loaded["AP/ItemApply"]
-    local T = package.loaded["AP/Traps"]
-    local unwarded = IA.unwarded_checker()
+--- Full names of the books in the player's bag.
+local function held_set()
     local held = {}
     pcall(function()
         local p = rawget(_G, "_librarian_tick_pawn")
@@ -123,6 +119,32 @@ local function set_guard(stone)
             if valid(it) then held[it:GetFullName()] = true end
         end
     end)
+    return held
+end
+
+--- A book that is really loose: placed, unlocked, solid, not held, not flying, not one a trap is holding. The caller has
+--- already ruled out books that are owned or attached.
+local function loose_book(b, unwarded, held)
+    local x, y, z = loc_of(b)
+    if not (x and not (math.abs(x) < 1 and math.abs(y) < 1 and math.abs(z) < 1)) then return false end
+    local T = package.loaded["AP/Traps"]
+    local loose = false
+    pcall(function() loose = unwarded(b) == true and b:GetActorEnableCollision() == true end)
+    if loose and held[b:GetFullName()] then loose = false end
+    if loose and flying(b) then loose = false end
+    if loose and T and T.bf_pins and T.util and T.util.key then
+        local ok, k = pcall(T.util.key, b)
+        if ok and k and T.bf_pins[k] then loose = false end
+    end
+    return loose
+end
+
+--- Every book the stone's confirm loop would take gets AttachedActor = the stone, so it skips them. The books that
+--- are really loose (unlocked, not held, not on a shelf, drawn, still, not placed by a trap) are kept to be sent home.
+local function set_guard(stone)
+    local IA = package.loaded["AP/ItemApply"]
+    local unwarded = IA.unwarded_checker()
+    local held = held_set()
     local t0 = clock_ms()
     local guarded, queue, scanned = {}, {}, 0
     local all = FindAllOf("BP_GrabbingBook_C")
@@ -134,21 +156,9 @@ local function set_guard(stone)
             pcall(function() owned = valid(b.OwningCharacter) end)
             pcall(function() attached = valid(b.AttachedActor) end)
             if not owned and not attached then
-                local x, y, z = loc_of(b)
-                local placed = x and not (math.abs(x) < 1 and math.abs(y) < 1 and math.abs(z) < 1)
                 pcall(function() b.AttachedActor = stone end)
                 guarded[#guarded + 1] = b
-                if placed then
-                    local loose = false
-                    pcall(function() loose = unwarded(b) == true and b:GetActorEnableCollision() == true end)
-                    if loose and held[b:GetFullName()] then loose = false end
-                    if loose and flying(b) then loose = false end
-                    if loose and T and T.bf_pins and T.util and T.util.key then
-                        local ok, k = pcall(T.util.key, b)
-                        if ok and k and T.bf_pins[k] then loose = false end
-                    end
-                    if loose then queue[#queue + 1] = b end
-                end
+                if loose_book(b, unwarded, held) then queue[#queue + 1] = b end
             end
         end
     end
@@ -245,7 +255,7 @@ local function drop_open(D, finish)
     end
 end
 
-local function start_drain()
+local function start_drain(label)
     local queue = S.queue or {}
     S.queue = nil
     S.stats.uses = S.stats.uses + 1
@@ -271,7 +281,7 @@ local function start_drain()
                 slow = {}, excess_ms = 0, redirect_n = 0, max_redirect_ms = 0, max_plain_ms = 0, est = est,
                 pmax = { find = 0, spots = 0, trace = 0, finish = 0, plain = 0 },
                 split_off = not (SD and SD.redirect_find and shelf_drop_on()), steps = 0, waits = 0, split_errors = 0,
-                retries = 0, retry_ok = 0, land = {}, t0 = clock_ms() }
+                retries = 0, retry_ok = 0, land = {}, t0 = clock_ms(), label = label }
     log(("confirmed: sending %d loose books home"):format(#queue))
 end
 
@@ -381,7 +391,11 @@ local function drain_step()
             end
             if complete then
                 D.cur = nil
-                if ok and res then D.sent = D.sent + 1 else D.failed = D.failed + 1 end
+                if ok and res then
+                    D.sent = D.sent + 1
+                    local lx, ly, lz = loc_of(cur.book)
+                    if lx then S.landed = S.landed or {}; S.landed[cur.book:GetFullName()] = { lx, ly, lz } end
+                else D.failed = D.failed + 1 end
                 local whole = cur.ms
                 if whole > D.max_book_ms then D.max_book_ms = whole end
                 if redirect then
@@ -419,9 +433,57 @@ local function drain_step()
         log(("sent %d books home (%d could not be sent) in %d frames, longest frame %d ms, longest piece %d ms (find %d, spots %d, trace %d, finish %d, plain %d), %d floor-in-front books, longest whole restore %d ms, %d frames that waited, %d split errors, %d retried, scheduling beyond one piece %d ms"):format(
             D.sent, D.failed, D.frames, D.max_ms, D.max_step_ms, D.pmax.find, D.pmax.spots, D.pmax.trace, D.pmax.finish, D.pmax.plain,
             D.redirect_n, D.max_redirect_ms, D.waits, D.split_errors, D.retries, D.excess_ms))
-        if D.sent > 0 then notify(("Recall Stone: %d books sent back where they started."):format(D.sent)) end
+        if D.sent > 0 then notify(("%s: %d books sent back where they started."):format(D.label or "Recall Stone", D.sent)) end
         S.drain = nil
     end
+end
+
+local LANDED_NEAR = 15    -- a book this close to where a send left it has not been moved since
+local AT_HOME = 50        -- a loose book this close to its own spot is already home: sending it would show nothing
+local SETTLED_DROP = 50   -- how far below its landing a settled book may lie and still count as sent
+
+--- True when the book lies more than AT_HOME from the spot its SpawnTransform records.
+local function away_from_home(b)
+    local x, y, z = loc_of(b)
+    local hx, hy, hz
+    -- a book lying where a send put it (the floor in front of its case) is home, even when its own spot is inside the case
+    -- or straight below it: the settle puts a book left over the floor down after its landing is recorded (up to 50)
+    local L = S.landed and S.landed[b:GetFullName()]
+    if L and (x - L[1]) ^ 2 + (y - L[2]) ^ 2 <= LANDED_NEAR * LANDED_NEAR and z <= L[3] + LANDED_NEAR
+            and z >= L[3] - SETTLED_DROP then return false end
+    pcall(function() local t = b.SpawnTransform.Translation; hx, hy, hz = t.X, t.Y, t.Z end)
+    if not (x and type(hx) == "number" and type(hy) == "number" and type(hz) == "number") then return false end
+    return (x - hx) ^ 2 + (y - hy) ^ 2 + (z - hz) ^ 2 > AT_HOME * AT_HOME
+end
+
+--- Return to Origin: up to n books chosen at random from the loose ones that lie away from their own spot (never shelved,
+--- locked, held or flying books) are sent home the way the stone sends them. Returns how many were chosen, or nil and a reason.
+function M.send_random_loose(n, label)
+    local IA = package.loaded["AP/ItemApply"]
+    if not (IA and IA._gameplay_active and IA._apply_safe) then return nil, "world not ready" end
+    local unwarded = IA.unwarded_checker()
+    local held = held_set()
+    local pool = {}
+    local all = FindAllOf("BP_GrabbingBook_C")
+    for i = 1, (all and #all or 0) do
+        local b = all[i]
+        if valid(b) then
+            local owned, attached = false, false
+            pcall(function() owned = valid(b.OwningCharacter) end)
+            pcall(function() attached = valid(b.AttachedActor) end)
+            if not owned and not attached and loose_book(b, unwarded, held) and away_from_home(b) then pool[#pool + 1] = b end
+        end
+    end
+    if #pool == 0 then return nil, "no loose book away from its spot" end
+    local queue = {}
+    for _ = 1, math.min(n, #pool) do
+        local k = math.random(#pool)
+        queue[#queue + 1] = table.remove(pool, k)
+    end
+    S.queue = queue
+    log(("%s: %d books chosen"):format(label or "send", #queue))
+    start_drain(label)
+    return #queue
 end
 
 --- Once a frame, from the master tick.
@@ -439,6 +501,7 @@ function M.tick()
         if S.guarded then clear_guard() end
         M.stop_drain(false)
         S.epoch, S.stone, S.dlg, S.await, S.queue, S.drain, S.confirmed = ep, nil, nil, nil, nil, nil, false
+        S.landed = nil   -- landings belong to the world that recorded them
     end
 
     -- the guard stays while the stone's dialogue is up; off again on the first frame after it is gone

@@ -13,6 +13,7 @@
 --   Butterfingers   some of the carried books (one up to all) fall in a pile beside the player
 --   Shelf Spill     books of an unfinished row fall out onto the floor in front of the case
 --   Scramble Shelf  books of an unfinished row trade places
+--   Return to Origin up to 10 random loose books go back to their own spots (RecallStone's send)
 local M = {}
 local LOG_PREFIX = "[traps]"
 local function log(msg) print(LOG_PREFIX .. " " .. tostring(msg)) end
@@ -27,7 +28,7 @@ M.HANDLERS = {}
 -- Trap kinds with no argument. Items are named "<kind> Trap"; seeds made before the rename use the bare
 -- kind, and "Fatigue: <skill>" for the skill traps, so those still work. "<skill> Fatigue Trap" is parsed apart.
 M.NAMES = { ["Floor Shuffle"] = true, ["Veil"] = true, ["Butterfingers"] = true,
-            ["Scramble Shelf"] = true, ["Shelf Spill"] = true }
+            ["Scramble Shelf"] = true, ["Shelf Spill"] = true, ["Return to Origin"] = true }
 
 M.pending = {}      -- { { kind, arg, index, deadline } }: traps waiting for a safe moment
 M.veil    = nil     -- the running Veil, if any
@@ -782,6 +783,26 @@ M.HANDLERS["Butterfingers"] = function(IA, ctx)
     if #list == 0 then return false, "no book in hand" end
     M.bf_jobs[#M.bf_jobs + 1] = { index = ctx and ctx.index, epoch = IA._world_epoch or 0, wait = 0,
                                   patience = BF_WAIT_TICKS }
+    return true
+end
+
+-- ============================================================================
+-- Return to Origin
+-- ============================================================================
+
+local ORIGIN_BOOKS = 10     -- books one Return to Origin sends home
+
+--- Up to ORIGIN_BOOKS random loose, unlocked books that are not in the hands go home, the way the Recall Stone sends
+--- them; shelved and locked books are never chosen. RecallStone does the sending and the closing notice.
+M.HANDLERS["Return to Origin"] = function(IA, ctx)
+    local RS = package.loaded["AP/RecallStone"]
+    if not RS then
+        local ok, mod = pcall(require, "AP/RecallStone")
+        RS = ok and mod or nil
+    end
+    if not (RS and RS.send_random_loose) then return false, "RecallStone unavailable" end
+    local n, why = RS.send_random_loose(ORIGIN_BOOKS, "Return to Origin")
+    if not n then return false, why end
     return true
 end
 

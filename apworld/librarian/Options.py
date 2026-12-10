@@ -332,14 +332,16 @@ class OnlyUnwardShelfableBooks(DefaultOnToggle):
 # --------------------------------------------------------------------------
 
 # Every trap kind a weight can name. "Fatigue" stands for the five per-skill Fatigue items.
-TRAP_KINDS = ("Fatigue", "Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill")
+TRAP_KINDS = ("Fatigue", "Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill",
+              "Return to Origin")
 # The kinds the client can run today. A weight above 0 on any other kind is refused at
 # generation rather than turned into an item that does nothing; add a kind here when its
 # client handler lands.
-TRAPS_BUILT = ("Fatigue", "Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill")
+TRAPS_BUILT = ("Fatigue", "Floor Shuffle", "Veil", "Butterfingers", "Scramble Shelf", "Shelf Spill",
+               "Return to Origin")
 # Default weights. The shelf traps undo real shelving work, so they come half as often as the others.
 TRAP_DEFAULT_WEIGHTS = {"Fatigue": 2, "Floor Shuffle": 2, "Veil": 2, "Butterfingers": 2,
-                        "Scramble Shelf": 1, "Shelf Spill": 1}
+                        "Scramble Shelf": 1, "Shelf Spill": 1, "Return to Origin": 2}
 
 
 class TrapPercentage(Range):
@@ -366,6 +368,7 @@ class TrapWeights(OptionCounter):
     Scramble Shelf: a few books of a row you have not finished trade places.
     Shelf Spill: a few books of a row you have not finished fall out onto the floor in front of
     their bookcase.
+    Return to Origin: up to 10 loose books you are not holding go back to where they started.
     The two shelf traps never touch a finished row, so a row you completed, and its check, stay
     done.
     By default the shelf traps have weight 1 and the others 2, so each shelf trap comes about
